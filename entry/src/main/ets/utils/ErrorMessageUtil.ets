@@ -36,6 +36,12 @@ interface ErrorLike {
   response?: ErrorHttpResponse | null;
 }
 
+/** 供诊断汇总使用的整数错误码和 HTTP 状态码。 */
+export interface ErrorDiagnosticCodes {
+  numericCode: number | null;
+  httpStatus: number | null;
+}
+
 /** 从不同网络错误结构中提取诊断信息和候选用户消息 */
 export class ErrorMessageUtil {
   /** 操作说明、可读原因和诊断码共用一个出口，前台和后台都保留原始异常。 */
@@ -52,7 +58,17 @@ export class ErrorMessageUtil {
     const message = (normalized.message ?? '').toLowerCase();
     const key = LoginErrorUtil.classify(normalized as LoginRequestError);
     let reason = '';
-    if (code === 'ETIMEDOUT' || code === 'ECONNABORTED' || code === '2300028' ||
+    if (message === 'vault_sync_empty_confirmation_required') {
+      reason = resolve($r('app.string.vault_empty_confirmation_message'));
+    } else if (message === 'vault_sync_response_invalid') {
+      reason = resolve($r('app.string.vault_sync_invalid_response'));
+    } else if (message === 'vault_sync_snapshot_unreadable') {
+      reason = resolve($r('app.string.vault_sync_snapshot_unreadable'));
+    } else if (message === 'vault_decryption_partial' || message === 'vault_cache_partial_unverified') {
+      reason = resolve($r('app.string.vault_partial_decryption'));
+    } else if (message === 'vault_decryption_failed') {
+      reason = resolve($r('app.string.vault_decryption_failed_subtitle'));
+    } else if (code === 'ETIMEDOUT' || code === 'ECONNABORTED' || code === '2300028' ||
       /timeout|timed out|time out/.test(message)) {
       reason = resolve($r('app.string.error_timeout'));
     } else if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === '2300006' ||
@@ -91,20 +107,28 @@ export class ErrorMessageUtil {
     return parts.filter((value: string) => value.length > 0).join('\n\n');
   }
 
-  private static normalize(error: Object | string, depth: number = 0): ErrorLike {
+  private static normalize(error: Object | string, depth: number = 0, diagnosticMode: boolean = false): ErrorLike {
     if (typeof error === 'string') {
-      return ErrorMessageUtil.normalize({ message: error } as ErrorLike);
+      return ErrorMessageUtil.normalize({ message: error } as ErrorLike, depth, diagnosticMode);
     }
     const source = error as ErrorLike;
-    const cause = source.cause && depth < 4 ? ErrorMessageUtil.normalize(source.cause, depth + 1) : undefined;
+    const cause = source.cause && depth < 4 ? ErrorMessageUtil.normalize(source.cause, depth + 1, diagnosticMode) :
+      undefined;
+    // 诊断模式下优先保留平台整数码，普通消息归一化仍按既有优先级处理。
+    const numericCode = diagnosticMode ? ErrorMessageUtil.parseIntegerCode(source.code) ??
+      ErrorMessageUtil.parseIntegerCode(cause?.code) : null;
     const result: ErrorLike = { message: source.message ?? cause?.message, code: source.code ?? cause?.code,
       response: source.response ?? cause?.response };
+    if (diagnosticMode && numericCode !== null) {
+      result.code = numericCode;
+    }
     if (result.message) {
       try {
         const transport = JSON.parse(result.message) as ErrorLike;
         if (transport && typeof transport.message === 'string') {
           result.message = transport.message;
-          result.code = transport.code ?? result.code;
+          result.code = diagnosticMode ? ErrorMessageUtil.parseIntegerCode(transport.code) ?? numericCode ??
+            transport.code ?? result.code : transport.code ?? result.code;
           result.response = transport.response ?? result.response;
         }
       } catch (_) {
@@ -122,6 +146,32 @@ export class ErrorMessageUtil {
       }
     }
     return result;
+  }
+
+  /** 提取稳定整数码与有效 HTTP 状态，不暴露平台错误对象中的其他字段。 */
+  static getDiagnosticCodes(error: Object | null | undefined): ErrorDiagnosticCodes {
+    if (error === null || error === undefined) {
+      return { numericCode: null, httpStatus: null };
+    }
+    const normalized = ErrorMessageUtil.normalize(error, 0, true);
+    const status = normalized.response?.status;
+    return {
+      numericCode: ErrorMessageUtil.parseIntegerCode(normalized.code),
+      httpStatus: typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ?
+        status : null
+    };
+  }
+
+  /** 只接受完整、有限的整数表示，避免把通用网络码或文本误判为平台数字码。 */
+  private static parseIntegerCode(value: string | number | null | undefined): number | null {
+    if (typeof value === 'number') {
+      return Number.isSafeInteger(value) ? value : null;
+    }
+    if (typeof value !== 'string' || !/^[+-]?\d+$/.test(value.trim())) {
+      return null;
+    }
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) ? parsed : null;
   }
 
   /** 仅识别 HTTP 客户端错误，避免把本地存储或解密失败标为请求失败 */

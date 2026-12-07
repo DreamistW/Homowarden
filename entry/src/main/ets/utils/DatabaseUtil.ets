@@ -5,6 +5,12 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { Cipher, CipherField } from '../model/CipherModels';
 import { CipherItemType, DBTableName } from './Constants';
 
+/** 最近一次已提交的密码库快照同步记录。 */
+export interface VaultSyncMetadata {
+  owner: string;
+  lastSuccessfulSyncAt: number;
+}
+
 // 关系型数据库操作类
 export class DatabaseUtil {
   private static instance: DatabaseUtil;
@@ -195,6 +201,7 @@ export class DatabaseUtil {
 
   async clearVaultData(): Promise<void> {
     const tables: string[] = [
+      DBTableName.SYNC_METADATA,
       DBTableName.KEYS,
       DBTableName.LOGINS,
       DBTableName.CARDS,
@@ -217,6 +224,37 @@ export class DatabaseUtil {
     if (errors.length > 0) {
       throw new Error(`Failed to clear some vault tables: ${errors.join('; ')}`);
     }
+  }
+
+  /** 读取当前活动密码库快照所对应的同步状态。 */
+  async readVaultSyncMetadata(): Promise<VaultSyncMetadata | null> {
+    const rows = await this.queryAllData(DBTableName.SYNC_METADATA);
+    if (rows.length === 0) {
+      return null;
+    }
+    const owner = rows[0].owner;
+    const syncedAt = rows[0].last_successful_sync_at;
+    if (typeof owner !== 'string' || typeof syncedAt !== 'number' || !Number.isFinite(syncedAt)) {
+      return null;
+    }
+    return { owner: owner, lastSuccessfulSyncAt: syncedAt };
+  }
+
+  /** 在密码库快照事务内替换同步状态，失败时由调用方回滚快照和状态。 */
+  async writeVaultSyncMetadata(owner: string, lastSuccessfulSyncAt: number): Promise<void> {
+    if (!DatabaseUtil.transactionActive) {
+      throw new Error('Vault sync metadata requires an active transaction');
+    }
+    if (!owner || !Number.isFinite(lastSuccessfulSyncAt) || lastSuccessfulSyncAt <= 0) {
+      throw new Error('Invalid vault sync metadata');
+    }
+    await this.deleteAllData(DBTableName.SYNC_METADATA);
+    const metadata: relationalStore.ValuesBucket = {
+      id: 1,
+      owner: owner,
+      last_successful_sync_at: lastSuccessfulSyncAt
+    };
+    await this.insertData(DBTableName.SYNC_METADATA, metadata);
   }
 
   async queryAllData(table: string): Promise<relationalStore.ValuesBucket[]> {
@@ -334,6 +372,12 @@ export class DatabaseUtil {
     // 新表不建立级联到密码项的外键；删除文件夹不能删除密码项。
     await DatabaseUtil.getInstance().executeSql(`CREATE TABLE IF NOT EXISTS vault_folders (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, revision_date TEXT
+    )`);
+    // 单行元数据只标记当前活动快照；旧库通过 IF NOT EXISTS 安全升级。
+    await DatabaseUtil.getInstance().executeSql(`CREATE TABLE IF NOT EXISTS ${DBTableName.SYNC_METADATA} (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      owner TEXT NOT NULL,
+      last_successful_sync_at INTEGER NOT NULL
     )`);
     // 创建密码项主表
     const createCiphersTable = `

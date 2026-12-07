@@ -120,7 +120,8 @@ export enum DBTableName {
   CARDS = 'cipher_cards',
   IDENTITIES = 'cipher_identities',
   FIELDS = 'cipher_fields',
-  NOTES = 'cipher_secure_notes'
+  NOTES = 'cipher_secure_notes',
+  SYNC_METADATA = 'vault_sync_metadata'
 }
 
 export enum FilterType {

@@ -25,6 +25,11 @@ import { util } from '@kit.ArkTS';
 
 const SYNC_TIMEOUT_MS = 60000;
 
+/** 将同步请求当前阶段写回调用方，便于失败时生成脱敏诊断摘要。 */
+export interface VaultSyncProgress {
+  phase: string;
+}
+
 /**
  * 获取基础URL
  */
@@ -36,16 +41,38 @@ async function getApiBaseUrl(): Promise<string> {
  * 同步密码库数据
  * @returns 官方 /sync 响应结构
  */
-export async function getAllCiphers(): Promise<VaultSyncResponse> {
+export async function getAllCiphers(progress?: VaultSyncProgress): Promise<VaultSyncResponse> {
+  if (progress) {
+    progress.phase = 'endpoint_resolution';
+  }
   const baseURL = await getApiBaseUrl();
   const client = createHttpClient(baseURL, { timeout: SYNC_TIMEOUT_MS });
+  if (progress) {
+    progress.phase = 'token_acquisition';
+  }
   const token = await SessionTokenUtil.getAccessToken();
+  if (progress) {
+    progress.phase = 'sync_request';
+  }
   return client.get('/sync', {
     headers: {
       'Authorization': `Bearer ${token}`
     }
   }).then((response: AxiosResponse<VaultSyncResponse>) => {
-    return response.data;
+    if (progress) {
+      progress.phase = 'response_validation';
+    }
+    const snapshot = response.data;
+    if (!snapshot || !Array.isArray(snapshot.ciphers) ||
+      (snapshot.folders != null && !Array.isArray(snapshot.folders))) {
+      throw new Error('vault_sync_response_invalid');
+    }
+    const profile = (snapshot.profile ?? snapshot.Profile) as VaultSyncProfile | undefined;
+    // 无账户信息的空数组无法证明是完整的空密码库。
+    if ((profile && !matchesSyncAccount(profile, token)) || (!profile && snapshot.ciphers.length === 0)) {
+      throw new Error('vault_sync_response_invalid');
+    }
+    return snapshot;
   }).catch((error: BusinessError) => {
     Logger.error('Failed to sync vault: ' + ErrorMessageUtil.getMessage(error as Object));
     return Promise.reject(error);
@@ -121,6 +148,21 @@ export async function importCiphers(ciphers: Cipher[], shouldContinue: () => boo
 
 interface CipherTokenClaims {
   sub?: string;
+}
+
+/** 响应里的账户 ID 应与本次请求实际发送的令牌一致。 */
+function matchesSyncAccount(profile: VaultSyncProfile, token: string): boolean {
+  const id = profile.id ?? profile.Id;
+  try {
+    return typeof id === 'string' && id.toLowerCase() === getCipherUserId(token).toLowerCase();
+  } catch (_) {
+    return false;
+  }
+}
+
+interface VaultSyncProfile {
+  id?: string;
+  Id?: string;
 }
 
 function getCipherUserId(token: string): string {

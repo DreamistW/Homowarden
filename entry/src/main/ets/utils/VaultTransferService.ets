@@ -97,7 +97,9 @@ export class VaultTransferService {
     const detail = new CipherDetailViewModel();
     const items: Cipher[] = [];
     try {
-      if (!await vault.loadCiphers(false)) {
+      const loaded = await vault.loadCiphers(false, 'export');
+      // 已确认归属的部分可读快照仍逐条验证要导出的个人条目；旧版未验证缓存不能导出。
+      if (!loaded && (vault.lastError as Error | null)?.message !== 'vault_decryption_partial') {
         throw new Error('transfer_export_failed');
       }
       detail.symmetricKey = vault.symmetricKey;

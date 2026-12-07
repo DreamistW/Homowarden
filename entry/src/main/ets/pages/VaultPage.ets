@@ -92,6 +92,7 @@ struct VaultContent {
   private pendingDeleteSession: number = -1;
   private isDeleting: boolean = false;
   private isMounted: boolean = false;
+  private initialLoadTimer: number = -1;
   private reloginSession: number = -1;
   private needRelogin: boolean = false;
   @State reloginTitle: ResourceStr = $r('app.string.vault_relogin_title');
@@ -140,17 +141,24 @@ struct VaultContent {
     alignment: DialogAlignment.Center,
     customStyle: false
   });
-  async aboutToAppear(): Promise<void> {
+  aboutToAppear(): void {
     this.isMounted = true;
     this.needRelogin = false;
     const session = VaultViewModel.getSessionRevision();
     this.viewModel.onReLoginRequired = () => this.showReloginDialog(session);
-    await this.loadCiphersWithBackgroundSync();
-    this.consumeCommittedChange();
+    // 若布局在首帧切换，卸载时取消尚未开始的读取。
+    this.initialLoadTimer = setTimeout(() => {
+      this.initialLoadTimer = -1;
+      void this.loadCiphersWithBackgroundSync(session);
+    }, 0);
   }
 
   aboutToDisappear(): void {
     this.isMounted = false;
+    if (this.initialLoadTimer >= 0) {
+      clearTimeout(this.initialLoadTimer);
+      this.initialLoadTimer = -1;
+    }
     this.viewModel.onReLoginRequired = undefined;
     this.needRelogin = false;
     this.reloginDialogController.close();
@@ -175,14 +183,19 @@ struct VaultContent {
     this.consumeCommittedChange();
   }
 
-  private consumeCommittedChange(): void {
+  /** 首次读取结束后再消费变更，避免激活事件并发启动第二次读取。 */
+  private consumeCommittedChange(): boolean {
+    if (!this.isMounted || this.isInitialLoading) {
+      return false;
+    }
     const change = VaultChangeNotifier.consumeChange();
     const needReload = DataPreferences.getInstance().getSync<number>(NEED_RELOAD_CIPHERS) === 1;
     if (!change && !needReload) {
-      return;
+      return false;
     }
     DataPreferences.getInstance().putSync(NEED_RELOAD_CIPHERS, 0);
     void this.handleLocalVaultChange(change);
+    return true;
   }
 
   private handleLocaleRevision(): void {
@@ -212,56 +225,72 @@ struct VaultContent {
     this.displayCiphers = this.viewModel.filteredCiphers.slice();
   }
 
-  /** 优先展示本地数据，并按是否为空选择前台或后台同步策略 */
-  private async loadCiphersWithBackgroundSync() {
-    this.isInitialLoading = true;
+  /** 先读取本地快照，仅由当前列表发布结果并安排后续同步。 */
+  private async loadCiphersWithBackgroundSync(session: number): Promise<void> {
+    const isCurrent = (): boolean => this.isMounted && session === VaultViewModel.getSessionRevision();
     try {
-      // 第一步：先加载本地数据库
-      const localResult = await this.viewModel.loadCiphers(false);
-      if (!localResult) {
+      if (!isCurrent()) {
+        return;
+      }
+      const localResult = await this.viewModel.loadCiphers(false, 'initial_mount', false, isCurrent);
+      if (!isCurrent()) {
+        return;
+      }
+      if (!localResult && this.viewModel.lastError &&
+        (this.viewModel.lastError as Error).message !== 'vault_cache_unavailable') {
         AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError, $r('app.string.error_load_failed'));
       }
 
       this.applyCurrentFilter();
       this.refreshFilterOptions();
       this.publishVaultData();
-
-      this.isInitialLoading = false;
-      void this.doBackgroundSync();
     } finally {
-      this.isInitialLoading = false;
+      if (this.isMounted) {
+        this.isInitialLoading = false;
+      }
+    }
+    // 已提交的本地变更由重载入口安排同步。
+    if (isCurrent() && !this.consumeCommittedChange()) {
+      void this.doBackgroundSync();
     }
   }
 
   /** 静默同步服务器数据，并丢弃本地编辑发生前启动的过期结果 */
   private async doBackgroundSync() {
     const changeRevision = VaultChangeNotifier.getChangeRevision();
+    const session = VaultViewModel.getSessionRevision();
     const result = await this.viewModel.syncCiphersInBackground(() => {
-      return changeRevision === VaultChangeNotifier.getChangeRevision();
+      return this.isMounted && session === VaultViewModel.getSessionRevision() &&
+        changeRevision === VaultChangeNotifier.getChangeRevision();
     });
+    if (!this.isMounted || session !== VaultViewModel.getSessionRevision() ||
+      changeRevision !== VaultChangeNotifier.getChangeRevision()) {
+      return;
+    }
 
     if (result) {
       BackgroundErrorStore.clear('vault-sync');
-      // 后台同步完成后，重新应用当前筛选条件
+    }
+    const error = this.viewModel.lastError as Error | null;
+    if (result || error?.message === 'vault_decryption_partial' || error?.message === 'vault_decryption_failed') {
       this.applyCurrentFilter();
       this.refreshFilterOptions();
       this.publishVaultData();
-    } else {
-      // 后台同步失败时，不影响已显示的本地数据
-      if (!this.needRelogin && this.isMounted && this.viewModel.errorMessage) {
-        BackgroundErrorStore.setError('vault-sync', this.viewModel.lastError,
-          $r('app.string.vault_background_sync_failed'));
-      }
+    }
+    if (!result && !this.needRelogin && this.viewModel.errorMessage) {
+      BackgroundErrorStore.setError('vault-sync', error, $r('app.string.vault_background_sync_failed'));
     }
   }
 
   private async reloadCiphersAfterLocalChange() {
-    const localResult = await this.viewModel.loadCiphers(false);
-    if (localResult) {
+    const localResult = await this.viewModel.loadCiphers(false, 'local_change');
+    const error = this.viewModel.lastError as Error | null;
+    if (localResult || error?.message === 'vault_decryption_partial' || error?.message === 'vault_decryption_failed' ||
+      error?.message === 'vault_cache_partial_unverified') {
       this.applyCurrentFilter();
       this.refreshFilterOptions();
       this.publishVaultData();
-    } else {
+    } else if (error && error.message !== 'vault_cache_unavailable') {
       AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError, $r('app.string.error_load_failed'));
     }
     void this.doBackgroundSync();
@@ -291,12 +320,33 @@ struct VaultContent {
   }
 
   private async loadCiphers(forceSync: boolean = true): Promise<void> {
-
+    if (this.isLoading) {
+      return;
+    }
+    const session = VaultViewModel.getSessionRevision();
+    const changeRevision = VaultChangeNotifier.getChangeRevision();
+    const isCurrent = (): boolean => this.isMounted && !this.needRelogin &&
+      session === VaultViewModel.getSessionRevision() && changeRevision === VaultChangeNotifier.getChangeRevision();
     this.isLoading = true;
     try {
-      const result = await this.viewModel.loadCiphers(forceSync);
-      if (!this.isMounted || this.needRelogin) {
+      let result = await this.viewModel.loadCiphers(forceSync, 'manual', false, isCurrent);
+      if (!isCurrent()) {
         return;
+      }
+      if (!result && (this.viewModel.lastError as Error | null)?.message === 'vault_sync_empty_confirmation_required') {
+        const confirmation = await this.getUIContext().getPromptAction().showDialog({
+          title: $r('app.string.vault_empty_confirmation_title'),
+          message: $r('app.string.vault_empty_confirmation_message'),
+          buttons: [{ text: $r('app.string.common_cancel'), color: '#2777DA' },
+            { text: $r('app.string.common_confirm'), color: '#2777DA' }]
+        }).catch(() => null);
+        if (confirmation?.index !== 1 || !isCurrent()) {
+          return;
+        }
+        result = await this.viewModel.loadCiphers(true, 'manual', true, isCurrent);
+        if (!isCurrent()) {
+          return;
+        }
       }
       if (result) {
         BackgroundErrorStore.clear('vault-sync');
@@ -930,6 +980,11 @@ export struct VaultPage {
     }, () => QuickEntryManager.clearPending());
   };
 
+  /** 首次 build 前选定布局，避免先挂载紧凑列表再切换到分栏。 */
+  aboutToAppear(): void {
+    this.activeSplitView = this.isSplitView;
+  }
+
   aboutToDisappear(): void {
     this.cipherTypeDialogController.close();
     DetailRouter.unregisterCloseHandler(this.closeDetailHandler);
@@ -1388,7 +1443,6 @@ export struct VaultPage {
       setTimeout(() => QuickEntryManager.dispatchPending(), 0);
     })
     .onAppear(() => {
-      this.activeSplitView = this.isSplitView;
       DetailRouter.registerCloseHandler(this.closeDetailHandler);
       // onAppear 可能处于 ArkUI 初始渲染流水线中，延迟初始化详情栈，避免同步修改
       // @State detailStack；若期间已打开详情，则不再用占位页覆盖
