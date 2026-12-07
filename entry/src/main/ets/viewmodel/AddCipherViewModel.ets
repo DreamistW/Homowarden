@@ -62,7 +62,7 @@ export class AddCipherViewModel {
 
     let encUris: CipherUri[] = [];
     // 与明文预览一致：仅有空白的 URI 不写入加密条目。
-    const uri = this.loginUri.uri.trim();
+    const uri = this.loginUri.uri?.trim() ?? '';
     if (uri) {
       const encUrl = await CryptoUtil.encryptField(uri, this.symmetricKey);
       const sha256CheckSum = await CryptoUtil.doSha256(uri);
