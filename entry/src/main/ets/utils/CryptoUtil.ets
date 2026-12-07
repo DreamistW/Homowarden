@@ -186,7 +186,14 @@ export class CryptoUtil {
       }
       await decoder.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, paramSpec);
       const decryptedData = await decoder.doFinal(cipherBlob);
-      return new util.Base64Helper().encodeToStringSync(decryptedData.data)
+      if (decryptedData == null || decryptedData.data?.length === 0) {
+        // 合法的空明文加 PKCS7 填充后恰好占一个 AES 块；系统可能用 null 表示无输出。
+        if (cipherBlob.data.length !== 16) {
+          throw new Error('Unexpected empty AES-CBC output');
+        }
+        return '';
+      }
+      return new util.Base64Helper().encodeToStringSync(decryptedData.data);
     } catch (err) {
       const error = err as BusinessError;
       Logger.error(`Failed to decrypt, error message: ${error.message}`);
@@ -202,8 +209,18 @@ export class CryptoUtil {
    */
   static async verifyHMAC(cipherText: string, macKey: Uint8Array): Promise<boolean> {
     const partsOfText = cipherText.substring(2).split('|');
-    const ivBytes = new util.Base64Helper().decodeSync(partsOfText[0]);
-    const cipherBytes = new util.Base64Helper().decodeSync(partsOfText[1]);
+    // 只接受当前实现支持的 AES-256-CBC/HMAC 格式，不能忽略类型前缀或额外段。
+    if (!cipherText.startsWith('2.') || partsOfText.length !== 3 || partsOfText.some((part: string) => !part)) {
+      throw new Error('Invalid encrypted string format');
+    }
+    const base64 = new util.Base64Helper();
+    const ivBytes = base64.decodeSync(partsOfText[0]);
+    const cipherBytes = base64.decodeSync(partsOfText[1]);
+    const expectedMac = base64.decodeSync(partsOfText[2]);
+    if (ivBytes.length !== 16 || cipherBytes.length === 0 || cipherBytes.length % 16 !== 0 ||
+      expectedMac.length !== 32 || macKey.length !== 32) {
+      throw new Error('Invalid encrypted string format');
+    }
     const macData = new Uint8Array(ivBytes.length + cipherBytes.length);
     macData.set(ivBytes, 0);
     macData.set(cipherBytes, ivBytes.length);
@@ -212,12 +229,12 @@ export class CryptoUtil {
       await mac.init(await CryptoUtil.genSymKeyByData(macKey));
       await mac.update({ data: macData });
       let macResult = await mac.doFinal();
-      const macResultStr = new util.Base64Helper().encodeToStringSync(macResult.data);
-      if (partsOfText[2] == macResultStr) {
-        return true;
-      } else {
-        return false;
+      // 固定长度逐字节比较，避免遇到首个差异时提前返回。
+      let difference = 0;
+      for (let index = 0; index < expectedMac.length; index++) {
+        difference |= expectedMac[index] ^ macResult.data[index];
       }
+      return difference === 0;
     } catch (err) {
       const error = err as BusinessError;
       Logger.error(`Failed to verify HMAC, error message: ${error.message}`);
@@ -231,8 +248,8 @@ export class CryptoUtil {
    * @param symKey 包含HMAC的对称密钥
    * @returns 明文字符串
    */
-  static async decryptField(cipherText: string, symKey: string): Promise<string> {
-    if (!cipherText || cipherText.length == 0) {
+  static async decryptField(cipherText: string | null | undefined, symKey: string): Promise<string> {
+    if (cipherText == null || cipherText === '') {
       return '';
     }
     const keyBytes = new util.Base64Helper().decodeSync(symKey);
@@ -242,7 +259,7 @@ export class CryptoUtil {
       const macResult = await CryptoUtil.verifyHMAC(cipherText, macKeyBytes);
       if (macResult) {
         const plainText = await CryptoUtil.decryptAESCBC(cipherText, keyBytes.slice(0, 32));
-        return CryptoUtil.base64DecodeToString(plainText);
+        return plainText === '' ? '' : CryptoUtil.base64DecodeToString(plainText);
       }
       throw new Error('MAC verification failed');
     } catch (err) {
@@ -262,8 +279,7 @@ export class CryptoUtil {
       throw new Error('Cipher key MAC verification failed');
     }
     const decryptedKey = await CryptoUtil.decryptAESCBC(cipherKey, keyBytes.slice(0, 32));
-    const decryptedKeyBytes = new util.Base64Helper().decodeSync(decryptedKey);
-    if (decryptedKeyBytes.length !== 64) {
+    if (!decryptedKey || new util.Base64Helper().decodeSync(decryptedKey).length !== 64) {
       throw new Error('Invalid cipher key length');
     }
     return decryptedKey;
@@ -282,7 +298,7 @@ export class CryptoUtil {
       throw new Error('User key MAC verification failed');
     }
     const userKey = await CryptoUtil.decryptAESCBC(encryptedUserKey, helper.decodeSync(encKey));
-    if (helper.decodeSync(userKey).length !== 64) {
+    if (!userKey || helper.decodeSync(userKey).length !== 64) {
       throw new Error('Unsupported user key length');
     }
     return userKey;
@@ -310,9 +326,6 @@ export class CryptoUtil {
    * @returns 加密后的base64字符串
    */
   static async encryptAESCBC(plainText: string, iv: Uint8Array, key: Uint8Array): Promise<string> {
-    if (plainText.length == 0) {
-      return '';
-    }
     try {
       const cipherBlob: cryptoFramework.DataBlob =
         { data: new util.TextEncoder().encodeInto(plainText) };
@@ -367,6 +380,10 @@ export class CryptoUtil {
    * @returns 完整的密文字符串
    */
   static async encryptField(plainText: string, key: string): Promise<string> {
+    // 可选字段为空时保持缺省表示，避免生成缺少密文和 MAC 的伪密文。
+    if (plainText.length === 0) {
+      return '';
+    }
     try {
       // 生成随机IV
       const iv = await CryptoUtil.generateRandom(16);
@@ -401,6 +418,7 @@ export class CryptoUtil {
     let md = cryptoFramework.createMd('SHA256');
     await md.update({ data: new util.TextEncoder().encodeInto(plainText) });
     let mdResult = await md.digest();
-    return new util.TextDecoder().decodeToString(mdResult.data);
+    // Bitwarden URI 校验和是 SHA-256 摘要字节的 Base64。
+    return new util.Base64Helper().encodeToStringSync(mdResult.data);
   }
 }

@@ -8,6 +8,7 @@ import {
   TOKEN_EXPIRE_TIME_KEY, TWO_FACTOR_TOKEN_KEY, USER_KEY
 } from './Constants';
 import { CredentialDatabase } from './CredentialDatabase';
+import { CryptoUtil } from './CryptoUtil';
 
 export const LEGACY_CREDENTIAL_ALIASES: string[] = [
   ACCESS_TOKEN_KEY_1, ACCESS_TOKEN_KEY_2, REFRESH_TOKEN_KEY, TOKEN_EXPIRE_TIME_KEY,
@@ -73,8 +74,17 @@ export class LegacyCredentialMigration {
           values[alias] = legacy[alias];
         }
       }
-      const usable = loggedIn && !!values[ACCESS_TOKEN_KEY] && !!values[REFRESH_TOKEN_KEY] &&
+      let usable = loggedIn && !!values[ACCESS_TOKEN_KEY] && !!values[REFRESH_TOKEN_KEY] &&
         !!values[MASTER_KEY] && !!values[USER_KEY] && !!values[KDF_PARAM_KEY] && !!values[EMAIL_KEY];
+      if (usable) {
+        try {
+          // 非空只能说明资产存在，不能证明旧密钥可以解锁。
+          await CryptoUtil.decryptUserKey(values[USER_KEY], values[MASTER_KEY]);
+        } catch (_) {
+          usable = false;
+          Logger.warn('Legacy vault key could not be verified; login required');
+        }
+      }
       existing = await database.replace(values, usable, usable ? owner : '', false);
       Logger.info(`Credential migration committed: loggedIn=${usable}`);
     }

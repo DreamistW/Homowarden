@@ -10,10 +10,12 @@ import {
   BIOMETRIC_AUTH,
   EMAIL_KEY,
   KDF_PARAM_KEY,
-  MASTER_KEY
+  MASTER_KEY,
+  USER_KEY
 } from '../utils/Constants';
 import { Logger } from '@nzy/logger';
 import { CredentialStore } from '../utils/CredentialStore';
+import { CredentialSnapshot } from '../utils/CredentialDatabase';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { CryptoUtil } from '../utils/CryptoUtil';
@@ -39,9 +41,15 @@ export struct UnlockPage {
   @State private isPasswordAuthenticating: boolean = false;
   @State private viewportHeight: number = 0;
   private isPc: boolean = FormFactorUtil.isPc();
+  private unlockAttempt: number = 0;
 
   aboutToAppear() {
     this.biometricEnabled = DataPreferences.getInstance().getSync<number>(BIOMETRIC_AUTH) == 1;
+  }
+
+  aboutToDisappear(): void {
+    this.unlockAttempt++;
+    this.masterPassword = '';
   }
 
   build() {
@@ -231,9 +239,11 @@ export struct UnlockPage {
       return;
     }
 
+    const attempt = ++this.unlockAttempt;
+    const revision = VaultViewModel.getSessionRevision();
     try {
-      // 获取存储的 KDF 参数
-      const kdfParamStr: string = CredentialStore.querySync(KDF_PARAM_KEY);
+      const session = CredentialStore.sessionSync();
+      const kdfParamStr = session.values[KDF_PARAM_KEY];
 
       if (!kdfParamStr) {
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_parameters_failed'));
@@ -241,8 +251,8 @@ export struct UnlockPage {
       }
 
       const kdfParams: PreloginResponse = JSON.parse(kdfParamStr);
-      const storedMasterKey = CredentialStore.querySync(MASTER_KEY);
-      const email = CredentialStore.querySync(EMAIL_KEY);
+      const storedMasterKey = session.values[MASTER_KEY];
+      const email = session.values[EMAIL_KEY];
       if (!storedMasterKey) {
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_parameters_failed'));
         return;
@@ -251,28 +261,21 @@ export struct UnlockPage {
       // 使用输入的密码重新派生主密钥
       const params = KdfUtil.normalize(kdfParams, email);
       const derivedMasterKey = await CryptoUtil.deriveMasterKey(this.masterPassword, params);
+      if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
+        return;
+      }
 
       // 验证派生的主密钥是否与存储的匹配
       if (derivedMasterKey === storedMasterKey) {
-        Logger.info(`Master password unlock verified: KDF type=${params.kdf}, storedSalt=${kdfParams.salt !== undefined}`);
-        // 解锁只更新时间戳和导航状态，不把输入的主密码持久化
-        const info: NavPathInfo[] = this.pathInfos.getPathStack();
-        const pathName = info[0].name;
-        VaultViewModel.beginSession();
-        // 判断当前页面栈
-        if (pathName == EntryRouter.UnlockPage) {
-          // 认证成功，跳转到 VaultPage
-          this.pathInfos.replacePath({ name: EntryRouter.VaultPage });
-        } else {
-          this.pathInfos.pop();
-        }
-        // 解锁前可能停留在详情页，不能只依赖主页的 onActive 消费快捷入口。
-        setTimeout(() => QuickEntryManager.dispatchPending(), 0);
+        await this.finishUnlock(session, attempt, revision);
       } else {
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_wrong_password'));
         return;
       }
     } catch (error) {
+      if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
+        return;
+      }
       Logger.error(`Master password verification failed: ${error}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, (error as Error).message === 'argon2_resources_unavailable' ?
         $r('app.string.login_error_kdf_resources') : $r('app.string.unlock_verification_failed'));
@@ -280,11 +283,38 @@ export struct UnlockPage {
     }
   }
 
-  /**
-   * 使用一次性随机挑战发起系统级认证，成功后恢复被锁定前的页面栈
-   */
+  /** 系统认证或密码匹配后，还要确认当前账户的用户密钥能通过完整解包。 */
+  private async finishUnlock(session: CredentialSnapshot, attempt: number, revision: number): Promise<void> {
+    await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
+    if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
+      return;
+    }
+    const current = CredentialStore.sessionSync();
+    if (current.owner !== session.owner || current.values[MASTER_KEY] !== session.values[MASTER_KEY] ||
+      current.values[USER_KEY] !== session.values[USER_KEY]) {
+      return;
+    }
+    const info = this.pathInfos.getPathStack();
+    if (info.length === 0 || info[info.length - 1].name !== EntryRouter.UnlockPage) {
+      return;
+    }
+    this.masterPassword = '';
+    VaultViewModel.beginSession();
+    if (info.length === 1) {
+      this.pathInfos.replacePath({ name: EntryRouter.VaultPage });
+    } else {
+      this.pathInfos.pop();
+    }
+    // 从详情页解锁时也需要处理等待中的快捷入口。
+    setTimeout(() => QuickEntryManager.dispatchPending(), 0);
+  }
+
+  /** 使用一次性随机挑战发起系统级认证，成功后恢复被锁定前的页面栈。 */
   startBiometricAuth() {
     try {
+      const session = CredentialStore.sessionSync();
+      const attempt = ++this.unlockAttempt;
+      const revision = VaultViewModel.getSessionRevision();
       const rand = cryptoFramework.createRandom();
       const len: number = 16; // 生成 16 字节随机数
       let randData: Uint8Array | null = null;
@@ -325,19 +355,16 @@ export struct UnlockPage {
           Logger.info('Biometric authentication callback received');
           // 结果监听为一次性订阅，页面复用时不能残留旧回调
           userAuthInstance.off('result');
+          if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
+            return;
+          }
 
           if (result.result === userAuth.UserAuthResultCode.SUCCESS) {
-            const info: NavPathInfo[] = this.pathInfos.getPathStack();
-            const pathName = info[0].name;
-            VaultViewModel.beginSession();
-            // 判断当前页面栈
-            if (pathName == EntryRouter.UnlockPage) {
-              // 认证成功，跳转到 VaultPage
-              this.pathInfos.replacePath({ name: EntryRouter.VaultPage });
-            } else {
-              this.pathInfos.pop();
-            }
-            setTimeout(() => QuickEntryManager.dispatchPending(), 0);
+            void this.finishUnlock(session, attempt, revision).catch((error: Error) => {
+              if (attempt === this.unlockAttempt && revision === VaultViewModel.getSessionRevision()) {
+                AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.unlock_verification_failed'));
+              }
+            });
           } else {
             // 认证失败，显示提示
             const error: LoginRequestError = { code: result.result };

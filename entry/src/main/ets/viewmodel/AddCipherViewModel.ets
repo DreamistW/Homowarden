@@ -61,9 +61,11 @@ export class AddCipherViewModel {
       this.loginItem.totp ? await CryptoUtil.encryptField(this.loginItem.totp, this.symmetricKey) : null;
 
     let encUris: CipherUri[] = [];
-    if (this.loginUri.uri) {
-      const encUrl = await CryptoUtil.encryptField(this.loginUri.uri.trim(), this.symmetricKey);
-      const sha256CheckSum = await CryptoUtil.doSha256(this.loginUri.uri.trim());
+    // 与明文预览一致：仅有空白的 URI 不写入加密条目。
+    const uri = this.loginUri.uri.trim();
+    if (uri) {
+      const encUrl = await CryptoUtil.encryptField(uri, this.symmetricKey);
+      const sha256CheckSum = await CryptoUtil.doSha256(uri);
       const encChecksum = await CryptoUtil.encryptField(sha256CheckSum, this.symmetricKey);
       encUris.push({
         uri: encUrl,

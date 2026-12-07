@@ -8,15 +8,39 @@ import { DECRYPTION_UNSUPPORTED, LoginResponseUtil,
   PASSWORD_RESET_REQUIRED } from '../../../main/ets/utils/LoginResponseUtil';
 import { LogSanitizer } from '../../../main/ets/utils/LogSanitizer';
 
-const WRAPPED_USER_KEY = '2.AAECAwQFBgcICQoLDA0ODw==|' +
+// 公开兼容性向量，供登录与凭据迁移测试复用。
+export const COMPATIBILITY_MASTER_KEY = 'j6LIxCM7M4VKobykynJczRKr3ji3SCcg3vTuoBgEkmg=';
+export const WRAPPED_USER_KEY = '2.AAECAwQFBgcICQoLDA0ODw==|' +
   'JDP4Z6UHPanJhGKqM55qGFcQx4ULxZMLlZrGtcyLc76zf8roJVXuN0wFS69Sroy9MMIhtvR/U+e3ZITG3BgouFzX5zepjwB3LY5Wkz2cBEw=|' +
   '+sQTo3a+C8W+tQaenCP5IeOTPWj1/vUBt1efrdhnbDw=';
 const PLAIN_USER_KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+Pw==';
+// 独立生成的公开向量：该字段有正确的 MAC，AES-CBC 解密去填充后为零字节。
+const WRAPPED_EMPTY_FIELD = '2.AAECAwQFBgcICQoLDA0ODw==|6cPvirI0U+bwdJzWNueojg==|' +
+  'Vzx/uHafpHNxB88ivWdBTqWx6wQnwAdQ0Z7O9+fn7Ro=';
 
 function check(condition: boolean, name: string): void {
   if (!condition) {
     throw new Error(`Login compatibility check failed: ${name}`);
   }
+}
+
+/** 同一份空明文密文仅能当作字段值，篡改 MAC 或拿来当作条目密钥都应失败。 */
+async function checkAuthenticatedEmptyField(): Promise<void> {
+  check(await CryptoUtil.decryptField(WRAPPED_EMPTY_FIELD, PLAIN_USER_KEY) === '', 'authenticated empty field');
+  let tamperedRejected = false;
+  try {
+    await CryptoUtil.decryptField(WRAPPED_EMPTY_FIELD.replace('Vzx/', 'Azx/'), PLAIN_USER_KEY);
+  } catch (error) {
+    tamperedRejected = (error as Error).message.includes('MAC verification failed');
+  }
+  check(tamperedRejected, 'tampered empty field rejected');
+  let emptyKeyRejected = false;
+  try {
+    await CryptoUtil.decryptCipherKey(WRAPPED_EMPTY_FIELD, PLAIN_USER_KEY);
+  } catch (error) {
+    emptyKeyRejected = (error as Error).message === 'Invalid cipher key length';
+  }
+  check(emptyKeyRejected, 'authenticated empty key rejected');
 }
 
 function rejectsInvalidKdf(): void {
@@ -69,6 +93,11 @@ export async function runLoginCompatibilityChecks(): Promise<void> {
   // 官方 SDK master_key.rs 的认证值向量，覆盖设备原生 KDF 和 HMAC。
   const base64 = new util.Base64Helper();
   const pbkdf2Key = await CryptoUtil.deriveMasterKey('asdfasdf', legacy);
+  check(pbkdf2Key === COMPATIBILITY_MASTER_KEY, 'stored master key fixture');
+  check(await CryptoUtil.doSha256('https://example.com') ===
+    'EAaArVRs5qV39C9S3zO0z9ynVoWeZkuNfeMpsVDQnOk=', 'official URI checksum vector');
+  check(await CryptoUtil.encryptField('', PLAIN_USER_KEY) === '', 'optional empty field stays absent');
+  await checkAuthenticatedEmptyField();
   const pbkdf2Hash = await CryptoUtil.deriveKeyPBKDF2SingleIteration(base64.decodeSync(pbkdf2Key), 'asdfasdf');
   check(pbkdf2Hash === 'wmyadRMyBZOH7P/a/ucTCbSghKgdzDpPqUnu/DAVtSw=', 'official PBKDF2 vector');
   // 请求远超真实设备可用内存，但在原生分配前拒绝；失败不能堵塞后续派生队列。

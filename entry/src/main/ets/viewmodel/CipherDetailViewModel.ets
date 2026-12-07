@@ -108,11 +108,22 @@ export class CipherDetailViewModel {
 
   // 解析URI数组
   async parseUris(uris: CipherUri[]): Promise<CipherUri[]> {
+    return CipherDetailViewModel.decryptUris(uris, this.cipherKey);
+  }
+
+  /** 详情读取和同步校验共用旧版空 URI 的兼容规则，保留输入密文。 */
+  static async decryptUris(uris: CipherUri[], cipherKey: string): Promise<CipherUri[]> {
+    // 旧版把仅有空白的 URI 和校验和都写成缺少密文与 MAC 的占位，成对出现时视为无 URI。
+    const legacyEmpty = /^2\.[A-Za-z0-9+/]{21}[AQgw]==\|\|$/;
+    const populatedUris = uris.filter((item: CipherUri) => !legacyEmpty.test(item.uri) ||
+      !legacyEmpty.test(item.uriChecksum));
     return await Promise.all(
-      uris.map(async (item: CipherUri) => {
-        item.uri = await CryptoUtil.decryptField(item.uri, this.cipherKey);
-        item.uriChecksum = await CryptoUtil.decryptField(item.uriChecksum, this.cipherKey);
-        return item;
+      populatedUris.map(async (item: CipherUri): Promise<CipherUri> => {
+        return {
+          uri: await CryptoUtil.decryptField(item.uri, cipherKey),
+          uriChecksum: await CryptoUtil.decryptField(item.uriChecksum, cipherKey),
+          match: item.match
+        };
       })
     );
   }

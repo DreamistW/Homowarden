@@ -7,6 +7,7 @@ import { CredentialDatabaseKey } from '../../../main/ets/utils/CredentialDatabas
 import { CryptoUtil } from '../../../main/ets/utils/CryptoUtil';
 import { CredentialDatabase, CredentialSnapshot } from '../../../main/ets/utils/CredentialDatabase';
 import { CredentialStorageError, CredentialStorageFailure } from '../../../main/ets/utils/CredentialStorageError';
+import { COMPATIBILITY_MASTER_KEY, WRAPPED_USER_KEY } from './LoginCompatibilityChecks';
 import { LegacyCredentialMigration, LegacyCredentialSource,
   LEGACY_CREDENTIAL_ALIASES } from '../../../main/ets/utils/LegacyCredentialMigration';
 import {
@@ -48,8 +49,8 @@ function fixtureSource(): FixtureLegacySource {
   source.values[REFRESH_TOKEN_KEY] = 'fixture-refresh';
   source.values[TWO_FACTOR_TOKEN_KEY] = 'fixture-remember';
   source.values[TOKEN_EXPIRE_TIME_KEY] = '100';
-  source.values[MASTER_KEY] = 'fixture-master';
-  source.values[USER_KEY] = 'fixture-wrapped-user';
+  source.values[MASTER_KEY] = COMPATIBILITY_MASTER_KEY;
+  source.values[USER_KEY] = WRAPPED_USER_KEY;
   source.values[KDF_PARAM_KEY] = '{"kdf":1,"salt":"fixture@example.com","kdfIterations":6}';
   source.values[EMAIL_KEY] = 'fixture@example.com';
   return source;
@@ -153,8 +154,8 @@ export default function credentialStorageTest(): void {
         expect(snapshot.legacyCleaned).assertFalse();
         expect(snapshot.values[ACCESS_TOKEN_KEY]).assertEqual('a'.repeat(1000) + 'b'.repeat(900));
         expect(snapshot.values[PRIVATE_KEY]).assertEqual('c'.repeat(1000) + 'd'.repeat(900));
-        expect(snapshot.values[MASTER_KEY]).assertEqual('fixture-master');
-        expect(snapshot.values[USER_KEY]).assertEqual('fixture-wrapped-user');
+        expect(snapshot.values[MASTER_KEY]).assertEqual(COMPATIBILITY_MASTER_KEY);
+        expect(snapshot.values[USER_KEY]).assertEqual(WRAPPED_USER_KEY);
         expect(snapshot.values[KDF_PARAM_KEY]).assertEqual(source.values[KDF_PARAM_KEY]);
 
         // 数据库已提交而清理失败：重开后禁止再次读取或覆盖数据库。
@@ -195,7 +196,7 @@ export default function credentialStorageTest(): void {
         });
         snapshot = database.readSync()!;
         expect(snapshot.values[REFRESH_TOKEN_KEY]).assertEqual('next-refresh');
-        expect(snapshot.values[MASTER_KEY]).assertEqual('fixture-master');
+        expect(snapshot.values[MASTER_KEY]).assertEqual(COMPATIBILITY_MASTER_KEY);
         expect(Number(snapshot.values[TOKEN_EXPIRE_TIME_KEY]) > Date.now() / 1000).assertTrue();
         await database.refresh(snapshot, {
           access_token: 'short', refresh_token: 'short-refresh', expires_in: 3600,
