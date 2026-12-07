@@ -1164,6 +1164,10 @@
       "value": "保存失败，请重试"
     },
     {
+      "name": "error_privacy_apply_failed",
+      "value": "无法应用防截图设置，请重试"
+    },
+    {
       "name": "error_delete_failed",
       "value": "删除失败，请重试"
     },

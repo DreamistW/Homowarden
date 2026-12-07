@@ -33,6 +33,10 @@ struct Index {
   @State private repairMessage: ResourceStr = $r('app.string.storage_repair_message');
   @State private repairConfirmText: ResourceStr = $r('app.string.storage_repair_confirm');
   private isLogin: boolean = false;
+  private observedWindowStage?: window.WindowStage;
+  private readonly onWindowStageEvent = (data: window.WindowStageEventType): void => {
+    this.showPrivacyMask = data === window.WindowStageEventType.PAUSED;
+  };
   private autoLockTimer: number = -1;
   private repairDialogController: CustomDialogController = new CustomDialogController({
     builder: ConfirmDialog({
@@ -58,6 +62,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.removeWindowStageListener();
     this.repairDialogController.close();
     BreakpointUtil.dispose();
     this.stopAutoLockWatcher();
@@ -65,14 +70,16 @@ struct Index {
 
   onPageShow(): void {
     Logger.info('Index onPageShow');
-    let windowStage = AppStorage.get('windowStage') as window.WindowStage;
-    windowStage.on('windowStageEvent', (data) => {
-      if (data === window.WindowStageEventType.PAUSED) {
-        this.showPrivacyMask = true;
-      } else {
-        this.showPrivacyMask = false;
+    const windowStage = AppStorage.get('windowStage') as window.WindowStage | undefined;
+    if (windowStage && this.observedWindowStage !== windowStage) {
+      this.removeWindowStageListener();
+      this.observedWindowStage = windowStage;
+      try {
+        windowStage.on('windowStageEvent', this.onWindowStageEvent);
+      } catch (_) {
+        this.observedWindowStage = undefined;
       }
-    })
+    }
     this.getLoginStatus();
     void WindowPrivacyUtil.applyForCurrentState();
     if (this.hasInitializedRoute && this.isLogin) {
@@ -82,6 +89,20 @@ struct Index {
 
   onPageHide(): void {
     Logger.info('Index onPageHide');
+  }
+
+  /** 页面销毁或窗口切换时解绑监听，防止重复订阅旧窗口。 */
+  private removeWindowStageListener(): void {
+    const stage = this.observedWindowStage;
+    if (!stage) {
+      return;
+    }
+    try {
+      stage.off('windowStageEvent', this.onWindowStageEvent);
+    } catch (_) {
+      Logger.info('Index window stage listener was already unavailable');
+    }
+    this.observedWindowStage = undefined;
   }
 
   getLoginStatus() {

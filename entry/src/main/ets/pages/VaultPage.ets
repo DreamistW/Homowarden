@@ -483,7 +483,7 @@ struct VaultContent {
                   this.applyCurrentFilter();
                 }
               ).layoutWeight(1)
-              BackgroundErrorIndicator()
+              BackgroundErrorIndicator({ additionalSources: ['privacy-save', 'privacy-apply'] })
             }
             .id('vault_list_toolbar')
             .width('100%')

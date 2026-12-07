@@ -1,6 +1,5 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { BackgroundErrorStore } from '../utils/BackgroundErrorStore';
-import { BackgroundErrorIndicator } from '../component/BackgroundErrorIndicator';
 import { LoginRequestError } from '../model/LoginError';
 import { DataPreferences } from '@abner/datastore/src/main/ets/preferences/DataPreferences';
 import {
@@ -267,8 +266,6 @@ export struct SettingsPage {
               Row() {
                 Text($r('app.string.settings_block_capture'))
                   .fontSize(16)
-                BackgroundErrorIndicator({ source: 'privacy' })
-
                 Blank()
 
                 Toggle({ type: ToggleType.Switch, isOn: this.screenCaptureProtectionEnabled })
@@ -283,9 +280,8 @@ export struct SettingsPage {
                     try {
                       const applied = await WindowPrivacyUtil.setScreenCaptureProtectionEnabled(isOn);
                       this.screenCaptureProtectionEnabled = WindowPrivacyUtil.isScreenCaptureProtectionEnabled();
-                      if (!applied) {
-                        AppErrorDialog.showError(this.getUIContext(), WindowPrivacyUtil.lastError,
-                          $r('app.string.error_save_failed'));
+                      if (!applied.success) {
+                        AppErrorDialog.showError(this.getUIContext(), applied.error, applied.fallback);
                       }
                     } finally {
                       this.screenCaptureProtectionBusy = false;

@@ -22,6 +22,7 @@ const PC_MIN_WINDOW_HEIGHT = 480;
 const RESPONSIVE_MIN_VIEWPORT_SIZE = 600;
 export default class EntryAbility extends UIAbility {
   private mainWindow?: window.Window;
+  private windowStage?: window.WindowStage;
   private preferredOrientation?: window.Orientation;
   private readonly onMainWindowSizeChange = (size: window.Size): void => {
     void this.updateResponsiveOrientation(size.width, size.height);
@@ -91,7 +92,9 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
 
+    this.windowStage = windowStage;
     AppStorage.setOrCreate('windowStage', windowStage);
+    WindowPrivacyUtil.setWindowStage(windowStage);
     this.configureResponsiveOrientation(windowStage);
     void this.configurePcWindowLimits(windowStage);
 
@@ -101,9 +104,18 @@ export default class EntryAbility extends UIAbility {
   private async loadContentWithPrivacy(windowStage: window.WindowStage): Promise<void> {
     // 首次显示前启用系统窗口记忆，避免内容加载后才恢复窗口尺寸和位置。
     await this.configureWindowMemory(windowStage);
+    if (this.windowStage !== windowStage) {
+      return;
+    }
     // 首次内容加载前先应用保护；存储未就绪时使用默认开启状态。
     await WindowPrivacyUtil.applyForCurrentState();
+    if (this.windowStage !== windowStage) {
+      return;
+    }
     windowStage.loadContent('pages/Index', (err) => {
+      if (this.windowStage !== windowStage) {
+        return;
+      }
       if (err.code) {
         hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
         return;
@@ -188,11 +200,27 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageWillDestroy(): void {
     // 窗口仍可用，必须在这里解绑；onWindowStageDestroy 时 Window 已是 nullptr
+    const stage = this.windowStage;
+    if (stage) {
+      WindowPrivacyUtil.clearWindowStage(stage);
+      if (AppStorage.get('windowStage') === stage) {
+        AppStorage.delete('windowStage');
+      }
+    }
+    this.windowStage = undefined;
     this.unregisterMainWindowSizeChange();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageWillDestroy');
   }
 
   onWindowStageDestroy(): void {
+    const stage = this.windowStage;
+    if (stage) {
+      WindowPrivacyUtil.clearWindowStage(stage);
+      if (AppStorage.get('windowStage') === stage) {
+        AppStorage.delete('windowStage');
+      }
+    }
+    this.windowStage = undefined;
     this.mainWindow = undefined;
     this.preferredOrientation = undefined;
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');

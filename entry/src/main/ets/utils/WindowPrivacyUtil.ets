@@ -7,17 +7,48 @@ import { SCREEN_CAPTURE_PROTECTION } from './Constants';
 import { CredentialStore } from './CredentialStore';
 import { BackgroundErrorStore } from './BackgroundErrorStore';
 
+/** 防截图开关保存结果及其对应错误文案。 */
+export interface PrivacyUpdateResult {
+  success: boolean;
+  error: Object | null;
+  fallback: ResourceStr;
+}
+
+/** 当前窗口应用结果；stale 表示窗口已销毁或替换，调用方应忽略它。 */
+interface PrivacyApplyResult {
+  success: boolean;
+  error: Object | null;
+  stale: boolean;
+}
+
+const EMPTY_PRIVACY_APPLY_RESULT: PrivacyApplyResult = { success: false, error: null, stale: true };
+
 export class WindowPrivacyUtil {
-  static lastError: Object | null = null;
   private static store: preferences.Preferences | undefined = undefined;
   private static initialization: Promise<void> | undefined = undefined;
-  private static windowUpdate: Promise<boolean> = Promise.resolve(false);
+  private static windowUpdate: Promise<PrivacyApplyResult> = Promise.resolve(EMPTY_PRIVACY_APPLY_RESULT);
+  private static activeStage: window.WindowStage | undefined = undefined;
+  private static stageGeneration: number = 0;
+
+  /** 记录当前窗口阶段，供串行化的隐私模式更新使用。 */
+  static setWindowStage(stage: window.WindowStage): void {
+    WindowPrivacyUtil.activeStage = stage;
+    WindowPrivacyUtil.stageGeneration++;
+  }
+
+  /** 在销毁回调中使异步窗口操作失效，避免继续使用旧句柄。 */
+  static clearWindowStage(stage: window.WindowStage): void {
+    if (WindowPrivacyUtil.activeStage === stage) {
+      WindowPrivacyUtil.activeStage = undefined;
+      WindowPrivacyUtil.stageGeneration++;
+    }
+  }
 
   static initialize(context: common.Context): Promise<void> {
     if (!WindowPrivacyUtil.initialization) {
       WindowPrivacyUtil.initialization = WindowPrivacyUtil.openPreferences(context).catch((error: Error) => {
         WindowPrivacyUtil.initialization = undefined;
-        WindowPrivacyUtil.logError('init screen capture protection preference', error);
+        WindowPrivacyUtil.logError('init screen capture protection preference', error, 'privacy-save');
         throw error;
       });
     }
@@ -32,6 +63,7 @@ export class WindowPrivacyUtil {
       await store.flush();
     }
     WindowPrivacyUtil.store = store;
+    BackgroundErrorStore.clear('privacy-save');
     Logger.info('Screen capture protection preferences ready');
   }
 
@@ -42,70 +74,110 @@ export class WindowPrivacyUtil {
     try {
       return WindowPrivacyUtil.store.getSync(SCREEN_CAPTURE_PROTECTION, 1) !== 0;
     } catch (error) {
-      WindowPrivacyUtil.logError('read screen capture protection preference', error as Object);
+      WindowPrivacyUtil.logError('read screen capture protection preference', error as Object, 'privacy-save');
       return true;
     }
   }
 
-  static async setScreenCaptureProtectionEnabled(enabled: boolean): Promise<boolean> {
-    WindowPrivacyUtil.lastError = null;
+  static async setScreenCaptureProtectionEnabled(enabled: boolean): Promise<PrivacyUpdateResult> {
+    let preferenceError: Object | null = null;
     try {
       await WindowPrivacyUtil.initialization;
     } catch (error) {
-      return false;
+      return { success: false, error: error as Object, fallback: $r('app.string.error_save_failed') };
     }
     const store = WindowPrivacyUtil.store;
     if (!store) {
-      WindowPrivacyUtil.lastError = new Error('Screen capture protection preferences are not ready');
+      preferenceError = new Error('Screen capture protection preferences are not ready');
       Logger.error('Failed to save screen capture protection preference. Code: unavailable, message: Store is not ready');
-      return false;
+      return { success: false, error: preferenceError, fallback: $r('app.string.error_save_failed') };
     }
     let saved = false;
     try {
       store.putSync(SCREEN_CAPTURE_PROTECTION, enabled ? 1 : 0);
       await store.flush();
       saved = true;
+      BackgroundErrorStore.clear('privacy-save');
     } catch (error) {
-      WindowPrivacyUtil.logError('save screen capture protection preference', error as Object);
+      preferenceError = error as Object;
+      WindowPrivacyUtil.logError('save screen capture protection preference', preferenceError, 'privacy-save');
     }
-    // 即使落盘失败，也应用内存中的选择，确保开启保护不会被持久化错误阻断。
-    const applied = await WindowPrivacyUtil.applyForCurrentState();
-    if (saved && applied) {
-      BackgroundErrorStore.clear('privacy');
+    const stage = WindowPrivacyUtil.activeStage;
+    if (!stage) {
+      return { success: saved, error: preferenceError, fallback: $r('app.string.error_save_failed') };
     }
-    return saved && applied;
+    // 即使落盘失败，也应用本次选择；窗口销毁期间的迟到结果不作为用户可见错误。
+    const applied = await WindowPrivacyUtil.scheduleWindowUpdate();
+    if (applied.stale || !WindowPrivacyUtil.isStageCurrent(stage)) {
+      return { success: saved, error: preferenceError, fallback: $r('app.string.error_save_failed') };
+    }
+    if (preferenceError) {
+      return { success: false, error: preferenceError, fallback: $r('app.string.error_save_failed') };
+    }
+    if (!applied.success) {
+      return { success: false, error: applied.error,
+        fallback: $r('app.string.error_privacy_apply_failed') };
+    }
+    return { success: saved, error: preferenceError, fallback: $r('app.string.error_save_failed') };
   }
 
   static applyForCurrentState(): Promise<boolean> {
-    // 执行时再读取状态，避免较早的异步更新覆盖用户刚修改的设置。
+    return WindowPrivacyUtil.scheduleWindowUpdate().then((result: PrivacyApplyResult) => result.success);
+  }
+
+  /** 在队列执行时校验窗口代次，并返回本次调用对应的异常。 */
+  private static scheduleWindowUpdate(): Promise<PrivacyApplyResult> {
+    const stage = WindowPrivacyUtil.activeStage;
+    const generation = WindowPrivacyUtil.stageGeneration;
     const update = WindowPrivacyUtil.windowUpdate.then(() => {
-      return WindowPrivacyUtil.setWindowPrivacyMode(WindowPrivacyUtil.shouldProtectWindow());
+      if (!stage) {
+        return EMPTY_PRIVACY_APPLY_RESULT;
+      }
+      if (!WindowPrivacyUtil.isStageCurrent(stage, generation)) {
+        return EMPTY_PRIVACY_APPLY_RESULT;
+      }
+      return WindowPrivacyUtil.setWindowPrivacyMode(stage, generation, WindowPrivacyUtil.shouldProtectWindow());
     });
-    WindowPrivacyUtil.windowUpdate = update;
+    WindowPrivacyUtil.windowUpdate = update.catch((): PrivacyApplyResult => EMPTY_PRIVACY_APPLY_RESULT);
     return update;
   }
 
-  private static async setWindowPrivacyMode(isPrivacyMode: boolean): Promise<boolean> {
+  private static async setWindowPrivacyMode(stage: window.WindowStage, generation: number,
+    isPrivacyMode: boolean): Promise<PrivacyApplyResult> {
     try {
-      const windowStage = AppStorage.get('windowStage') as window.WindowStage | undefined;
-      if (!windowStage) {
-        Logger.info('WindowStage is unavailable when applying privacy window mode.');
-        return false;
+      if (!WindowPrivacyUtil.isStageCurrent(stage, generation)) {
+        return { success: false, error: null, stale: true };
       }
 
-      const mainWindow = await windowStage.getMainWindow();
+      const mainWindow = stage.getMainWindowSync();
+      if (!WindowPrivacyUtil.isStageCurrent(stage, generation)) {
+        return { success: false, error: null, stale: true };
+      }
       const windowProperties = mainWindow.getWindowProperties();
       if (windowProperties.isPrivacyMode === isPrivacyMode) {
-        return true;
+        BackgroundErrorStore.clear('privacy-apply');
+        return { success: true, error: null, stale: false };
       }
 
       await mainWindow.setWindowPrivacyMode(isPrivacyMode);
+      if (!WindowPrivacyUtil.isStageCurrent(stage, generation)) {
+        return { success: false, error: null, stale: true };
+      }
+      BackgroundErrorStore.clear('privacy-apply');
       Logger.info(`Window privacy mode set to ${isPrivacyMode}.`);
-      return true;
+      return { success: true, error: null, stale: false };
     } catch (error) {
-      WindowPrivacyUtil.logError('set window privacy mode', error as Object);
-      return false;
+      if (!WindowPrivacyUtil.isStageCurrent(stage, generation)) {
+        return { success: false, error: null, stale: true };
+      }
+      WindowPrivacyUtil.logError('set window privacy mode', error as Object, 'privacy-apply');
+      return { success: false, error: error as Object, stale: false };
     }
+  }
+
+  /** 比较窗口身份和代次，阻止已排队或迟到的旧窗口操作生效。 */
+  private static isStageCurrent(stage: window.WindowStage, generation: number = WindowPrivacyUtil.stageGeneration): boolean {
+    return WindowPrivacyUtil.activeStage === stage && WindowPrivacyUtil.stageGeneration === generation;
   }
 
   private static shouldProtectWindow(): boolean {
@@ -120,9 +192,9 @@ export class WindowPrivacyUtil {
     }
   }
 
-  private static logError(operation: string, error: Object): void {
-    WindowPrivacyUtil.lastError = error;
-    BackgroundErrorStore.setError('privacy', error, $r('app.string.error_save_failed'));
+  private static logError(operation: string, error: Object, source: string): void {
+    BackgroundErrorStore.setError(source, error, source === 'privacy-apply' ?
+      $r('app.string.error_privacy_apply_failed') : $r('app.string.error_save_failed'));
     const details = error as BusinessError;
     Logger.error(`Failed to ${operation}. Code: ${details.code ?? 'unknown'}, message: ${details.message ?? 'Unknown error'}`);
   }
