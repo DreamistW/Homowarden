@@ -1,0 +1,16 @@
+{
+  "forms": [
+    {
+      "name": "HomowardenQuickAccess",
+      "displayName": "$string:EntryAbility_label",
+      "description": "$string:EntryAbility_label",
+      "src": "./ets/widget/HomowardenQuickAccess.ets",
+      "uiSyntax": "arkts",
+      "isDynamic": true,
+      "isDefault": true,
+      "updateEnabled": false,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*4"]
+    }
+  ]
+}

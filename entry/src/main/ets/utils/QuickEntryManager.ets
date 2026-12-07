@@ -11,6 +11,11 @@ export interface QuickEntryItem {
   label: string;
 }
 
+/** 卡片 router 仅允许打开固定主标签，避免外部参数触发任意页面。 */
+interface CardRouteParams {
+  targetPage?: string;
+}
+
 /** 桌面长按菜单与托盘共用的入口；待处理目标只保存在内存中，解锁后再消费。 */
 export class QuickEntryManager {
   static readonly items: QuickEntryItem[] = [
@@ -59,18 +64,41 @@ export class QuickEntryManager {
   }
 
   static handleWant(want: Want): void {
-    QuickEntryManager.request(want.parameters?.[QUICK_ENTRY_PARAMETER]);
+    const shortcutValue = want.parameters?.[QUICK_ENTRY_PARAMETER];
+    if (shortcutValue !== undefined) {
+      QuickEntryManager.request(shortcutValue);
+      return;
+    }
+    const rawParams = want.parameters?.params;
+    if (typeof rawParams !== 'string') {
+      return;
+    }
+    try {
+      const cardParams = JSON.parse(rawParams) as CardRouteParams;
+      QuickEntryManager.request(cardParams.targetPage);
+    } catch (error) {
+      hilog.warn(0x0000, 'QuickEntry', 'Ignoring invalid card route parameters');
+    }
   }
 
-  static request(value: Object | undefined): void {
+  static request(value: Object | string | undefined): void {
     if (QuickEntryManager.loginStateKnown && !QuickEntryManager.loggedIn) {
+      return;
+    }
+    if (value === 'vault') {
+      QuickEntryManager.queueNavigation(MainTab.VAULT);
       return;
     }
     const item = QuickEntryManager.items.find((entry: QuickEntryItem) => entry.id === value);
     if (!item) {
       return;
     }
-    QuickEntryManager.pending = item.tab;
+    QuickEntryManager.queueNavigation(item.tab);
+  }
+
+  /** 保存待处理标签并通知已挂载的密码库页面。 */
+  private static queueNavigation(tab: MainTab): void {
+    QuickEntryManager.pending = tab;
     QuickEntryManager.dispatchPending();
   }
 

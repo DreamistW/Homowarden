@@ -1,0 +1,9 @@
+{
+  "color": [
+    { "name": "card_background_start", "value": "#0B1A30" },
+    { "name": "card_background_end", "value": "#143658" },
+    { "name": "card_text", "value": "#EEF7FF" },
+    { "name": "card_button_background", "value": "#991C3856" },
+    { "name": "card_button_border", "value": "#66EEF7FF" }
+  ]
+}
