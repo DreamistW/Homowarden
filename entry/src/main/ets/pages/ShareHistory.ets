@@ -10,6 +10,7 @@ import { DetailRouter } from '../utils/DetailRouter';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { HistorySelectionBar, HistorySelectionIndicator } from '../component/HistorySelectionControls';
 import { HistoryTimeFormatter } from '../utils/HistoryTimeFormatter';
+import { ShareLinkText } from '../component/ShareLinkText';
 
 @Builder
 export function HistoryPageBuilder() {
@@ -370,13 +371,7 @@ struct History {
           .fontSize(12)
           .fontColor('#999999')
 
-        Text(item.content)
-          .fontSize(16)
-          .fontFamily('monospace')
-          .maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .align(Alignment.Start)
-          .width('100%')
+        ShareLinkText({ content: item.content, linkEnabled: !this.inSelectionMode, maxLines: 3, fontFamily: 'monospace' })
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)

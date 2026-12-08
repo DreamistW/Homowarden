@@ -8,49 +8,65 @@ import { Logger } from '@nzy/logger';
 import { AppToast } from '../utils/AppToast';
 import { ShareDatabaseUtil } from '../utils/ShareDatabaseUtil';
 import { AdaptiveMenuTextButton, AdaptivePasteButton, AdaptiveTextButton } from '../component/AdaptiveButton';
+import { ShareLinkText } from '../component/ShareLinkText';
 
 @Component
 export struct Sure2SharePage {
   @Prop bottomContentInset: number = 0;
   @State inputText: string = '';
   @State outputText: string = '';
+  // 短链可能多次请求，只允许最新一次转换更新界面。
+  private conversionRevision: number = 0;
 
   /**
    * 解析原始分享文本、展开短链并去除跟踪信息，成功后写入历史记录
    */
   async convertLink() {
+    const revision = ++this.conversionRevision;
+    const inputText = this.inputText;
     let converted = false;
     try {
-    const shareLink = await getShareLink(this.inputText);
-    if (shareLink == "") {
-      AppErrorDialog.show(this.getUIContext(), $r('app.string.share_no_link'));
-      return;
-    }
-    const fullLink = await getFullLink(shareLink);
-    if (fullLink == "") {
-      AppErrorDialog.show(this.getUIContext(), $r('app.string.share_convert_failed'));
-      return;
-    }
-    this.outputText = await replaceOutputText(this.inputText, fullLink);
-    if (this.outputText == "") {
-      AppErrorDialog.show(this.getUIContext(), $r('app.string.error_unknown'));
-      return;
-    }
-    converted = true;
-    // 转换结果不含密码库密文，但可能包含用户分享内容，仅写入应用本地历史库
-    const dbUtil = ShareDatabaseUtil.getInstance();
-    const item: relationalStore.ValuesBucket = {
-      id: dbUtil.generateId(),
-      content: this.outputText,
-      timestamp: Date.now()
-    }
-    await dbUtil.insertData('history', item);
-    // 分栏的历史页不会因保存而重新打开；写入成功后通知已挂载的列表。
-    AppStorage.setOrCreate<number>('shareHistoryRevision', (AppStorage.get<number>('shareHistoryRevision') ?? 0) + 1);
-    AppToast.show(this.getUIContext(), $r('app.string.share_convert_success'));
+      const shareLink = await getShareLink(inputText);
+      if (revision !== this.conversionRevision) {
+        return;
+      }
+      if (!shareLink) {
+        AppErrorDialog.show(this.getUIContext(), $r('app.string.share_no_link'));
+        return;
+      }
+      const fullLink = await getFullLink(shareLink);
+      if (revision !== this.conversionRevision) {
+        return;
+      }
+      if (!fullLink) {
+        AppErrorDialog.show(this.getUIContext(), $r('app.string.share_convert_failed'));
+        return;
+      }
+      const outputText = await replaceOutputText(inputText, fullLink);
+      if (revision !== this.conversionRevision) {
+        return;
+      }
+      this.outputText = outputText;
+      converted = true;
+      // 转换结果可能包含用户分享内容，仅写入应用本地历史库。
+      const dbUtil = ShareDatabaseUtil.getInstance();
+      const item: relationalStore.ValuesBucket = {
+        id: dbUtil.generateId(),
+        content: outputText,
+        timestamp: Date.now()
+      };
+      await dbUtil.insertData('history', item);
+      // 分栏的历史页不会因保存而重新打开；写入成功后通知已挂载的列表。
+      AppStorage.setOrCreate<number>('shareHistoryRevision', (AppStorage.get<number>('shareHistoryRevision') ?? 0) + 1);
+      // 已是直链或无法展开的中转链接仍可使用，不提示链接已转换。
+      if (revision === this.conversionRevision && fullLink !== shareLink) {
+        AppToast.show(this.getUIContext(), $r('app.string.share_convert_success'));
+      }
     } catch (error) {
-      AppErrorDialog.showError(this.getUIContext(), error as Object,
-        converted ? $r('app.string.share_history_save_failed') : $r('app.string.share_convert_failed'));
+      if (revision === this.conversionRevision) {
+        AppErrorDialog.showError(this.getUIContext(), error as Object,
+          converted ? $r('app.string.share_history_save_failed') : $r('app.string.share_convert_failed'));
+      }
     }
   }
 
@@ -156,13 +172,14 @@ export struct Sure2SharePage {
             .width('90%')
             .margin({ top: 40 })
 
-          // 输出文本框
-          TextArea({ text: this.outputText })
-            .accessibilityText($r('app.string.share_output_title'))
+          // 结果无需编辑，链接可直接点击打开。
+          Scroll() {
+            ShareLinkText({ content: this.outputText })
+          }
             .height('20%')
             .width('90%')
             .margin({ top: 12, bottom: 12 })
-            .focusable(false)
+            .align(Alignment.TopStart)
 
           Row({ space: 0 }) {
             AdaptiveMenuTextButton({
