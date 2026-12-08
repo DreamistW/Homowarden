@@ -1509,6 +1509,7 @@
     {"name":"send_disable","value":"停用"},
     {"name":"send_enable","value":"启用"},
     {"name":"send_copy_link","value":"复制链接"},
+    {"name":"send_share_link","value":"分享链接"},
     {"name":"send_link_copied","value":"链接已复制"}
   ]
 }

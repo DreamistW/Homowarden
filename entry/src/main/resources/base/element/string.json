@@ -209,6 +209,7 @@
     {"name":"send_disable","value":"Disable"},
     {"name":"send_enable","value":"Enable"},
     {"name":"send_copy_link","value":"Copy link"},
+    {"name":"send_share_link","value":"Share link"},
     {"name":"send_link_copied","value":"Link copied"}
   ]
 }

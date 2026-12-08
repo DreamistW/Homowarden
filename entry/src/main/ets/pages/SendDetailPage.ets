@@ -1,6 +1,9 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { AppToast } from '../utils/AppToast';
+import { common } from '@kit.AbilityKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
 import { Logger } from '@nzy/logger';
 import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { AppDropdown } from '../component/AppDropdown';
@@ -32,6 +35,12 @@ const NEVER_SECONDS = 0;
 /** 保留服务端已有的非预设时间，用户不改动就原样回写。 */
 const KEEP_CUSTOM = -1;
 
+/** 复制和系统分享共用一次链接获取流程。 */
+enum SendLinkAction {
+  COPY,
+  SHARE
+}
+
 /** 表单快照，用于判断编辑是否存在未保存改动。 */
 interface SendFormSnapshot {
   name: string;
@@ -53,7 +62,7 @@ export struct SendDetailPage {
   @State isSaving: boolean = false;
   @State isToggling: boolean = false;
   @State isRemovingSend: boolean = false;
-  @State isCopying: boolean = false;
+  @State linkAction: SendLinkAction | null = null;
   @State detail: SendDetail | null = null;
   @State now: number = Date.now();
   // 表单草稿
@@ -151,6 +160,7 @@ export struct SendDetailPage {
   aboutToDisappear(): void {
     this.isMounted = false;
     this.loadGeneration++;
+    this.linkAction = null;
     this.stopStatusTimer();
     this.pendingLeaveOnStay = null;
     DetailLeaveGuard.unregister(this.leaveHandler);
@@ -228,7 +238,7 @@ export struct SendDetailPage {
     this.isSaving = false;
     this.isToggling = false;
     this.isRemovingSend = false;
-    this.isCopying = false;
+    this.linkAction = null;
     this.originalSnapshot = '';
     this.createOutcomeUnknown = false;
     this.detail = null;
@@ -655,24 +665,31 @@ export struct SendDetailPage {
     }
   }
 
-  /** 分享链接只在用户按下按钮时获取并复制；异常不记录或展示可能含链接的原文。 */
-  private async copyShareLink(): Promise<void> {
+  /** 仅在用户主动复制或分享时取链接，确认仍是同一详情后再交给系统。 */
+  private async runLinkAction(action: SendLinkAction): Promise<void> {
     const item = this.detail;
-    if (!item || this.isCopying || this.isSaving) {
+    if (!item || item.unreadable || this.isEditable || this.linkAction !== null || this.isSaving ||
+      this.isToggling || this.isRemovingSend) {
       return;
     }
     const id = item.id;
     const sessionRevision = this.vaultSessionRevision;
-    this.isCopying = true;
+    const generation = this.loadGeneration;
+    const current = (): boolean => this.isMounted && sessionRevision === this.vaultSessionRevision &&
+      generation === this.loadGeneration && VaultViewModel.isSessionActive() && this.detail?.id === id &&
+      !this.isEditable && !this.isRemovingSend;
+    this.linkAction = action;
     try {
       const link = await this.viewModel.shareLink(id);
-      const current = (): boolean => this.isMounted && sessionRevision === this.vaultSessionRevision &&
-        VaultViewModel.isSessionActive() && this.detail?.id === id;
       if (!current()) {
         return;
       }
       if (!link || link.length === 0) {
         AppErrorDialog.show(this.getUIContext(), $r('app.string.share_no_link'));
+        return;
+      }
+      if (action === SendLinkAction.SHARE) {
+        await this.showLinkSharePanel(link);
         return;
       }
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, link);
@@ -683,14 +700,30 @@ export struct SendDetailPage {
       }
       AppToast.show(this.getUIContext(), $r('app.string.send_link_copied'));
     } catch (_) {
-      // 剪贴板异常可能带回完整链接，日志只记固定摘要，提示使用稳定文案
-      Logger.info('Failed to copy Send link');
-      if (this.isMounted && sessionRevision === this.vaultSessionRevision && VaultViewModel.isSessionActive()) {
-        AppErrorDialog.show(this.getUIContext(), $r('app.string.share_copy_failed'));
+      // 系统异常可能带回完整链接，日志只记录固定摘要。
+      Logger.info('Failed to copy or share Send link');
+      if (current()) {
+        AppErrorDialog.show(this.getUIContext(), action === SendLinkAction.COPY ?
+          $r('app.string.share_copy_failed') : $r('app.string.share_failed'));
       }
     } finally {
-      this.isCopying = false;
+      if (this.isMounted && sessionRevision === this.vaultSessionRevision) {
+        this.linkAction = null;
+      }
     }
+  }
+
+  /** 系统分享只接收原始超链接，不附带正文、备注或密码。 */
+  private async showLinkSharePanel(link: string): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!context) {
+      throw new Error('send_share_context_missing');
+    }
+    const data = new systemShare.SharedData({ utd: uniformTypeDescriptor.UniformDataType.HYPERLINK, content: link });
+    await new systemShare.ShareController(data).show(context, {
+      selectionMode: systemShare.SelectionMode.SINGLE,
+      previewMode: systemShare.SharePreviewMode.DEFAULT
+    });
   }
 
   private statusText(item: SendDetail): ResourceStr {
@@ -858,6 +891,9 @@ export struct SendDetailPage {
   @Builder
   private buildViewContent(item: SendDetail) {
     Column() {
+      if (!item.unreadable) {
+        this.linkActions()
+      }
       Column() {
         this.fieldLabel($r('app.string.send_field_text'))
         Text(item.unreadable ? $r('app.string.send_unreadable_description') : item.text)
@@ -901,41 +937,52 @@ export struct SendDetailPage {
       .borderRadius(16)
       .backgroundColor($r('app.color.send_card_background'))
 
-      if (!item.unreadable) {
-        Column({ space: 8 }) {
-          AdaptiveTextButton({
-            text: this.isCopying ? $r('app.string.common_loading') : $r('app.string.send_copy_link'),
-            barWidth: 200,
-            barHeight: 44,
-            fontSize: 16,
-            barBottomMargin: 0,
-            buttonEnabled: !this.isCopying,
-            onButtonClick: () => {
-              void this.copyShareLink();
-            }
-          })
-          // 按当前状态显示下一步操作，使用次级按钮样式突出复制链接。
-          if (this.canToggle()) {
-            AdaptiveTextButton({
-              text: item.disabled ? $r('app.string.send_enable') : $r('app.string.send_disable'),
-              barWidth: 200,
-              barHeight: 44,
-              fontSize: 16,
-              barBottomMargin: 0,
-              translucent: true,
-              buttonEnabled: !this.isToggling && !this.isSaving && !this.isRemovingSend,
-              onButtonClick: () => {
-                void this.toggleDisabled();
-              }
-            })
+      if (this.canToggle()) {
+        AdaptiveTextButton({
+          text: item.disabled ? $r('app.string.send_enable') : $r('app.string.send_disable'),
+          barWidth: 200,
+          barHeight: 44,
+          fontSize: 16,
+          barBottomMargin: 0,
+          translucent: true,
+          buttonEnabled: this.linkAction === null && !this.isToggling && !this.isSaving && !this.isRemovingSend,
+          onButtonClick: () => {
+            void this.toggleDisabled();
           }
-        }
-        .width('100%')
-        .margin({ top: 24 })
+        })
+          .margin({ top: 24 })
       }
     }
     .width('100%')
     .padding(16)
+  }
+
+  /** 顶部并排展示链接操作，按钮按详情可用宽度等分。 */
+  @Builder
+  private linkActions() {
+    Row({ space: 8 }) {
+      this.linkActionButton(SendLinkAction.COPY, $r('app.string.send_copy_link'), false)
+      this.linkActionButton(SendLinkAction.SHARE, $r('app.string.send_share_link'), true)
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 440 })
+    .margin({ bottom: 16 })
+  }
+
+  /** 链接获取期间禁用两个入口，但仅在触发的按钮上显示加载状态。 */
+  @Builder
+  private linkActionButton(action: SendLinkAction, label: ResourceStr, secondary: boolean) {
+    Button(this.linkAction === action ? $r('app.string.common_loading') : label)
+      .type(ButtonType.Capsule)
+      .backgroundColor(secondary ? $r('app.color.secondary_button_background_color') :
+        $r('app.color.button_background_color'))
+      .fontColor(secondary ? $r('app.color.secondary_button_foreground_color') :
+        $r('app.color.button_foreground_color'))
+      .fontSize(15)
+      .constraintSize({ minHeight: 44 })
+      .layoutWeight(1)
+      .enabled(this.linkAction === null && !this.isToggling && !this.isSaving && !this.isRemovingSend)
+      .onClick(() => { void this.runLinkAction(action); })
   }
 
   @Builder
