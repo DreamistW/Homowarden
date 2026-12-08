@@ -179,6 +179,11 @@ export class ErrorMessageUtil {
     return axios.isAxiosError(error);
   }
 
+  /** 从没有 Axios 封装的 HTTP 正文提取经过脱敏的候选消息。 */
+  static getResponseUserMessage(data: string): string {
+    return ErrorMessageUtil.limitMessage(ErrorMessageUtil.getResponseDataMessage(data), '');
+  }
+
   /** 提取供 UI 展示的候选消息并限制长度，不序列化完整响应对象 */
   static getUserMessage(error: Object | string | null | undefined, fallback: string = '', depth: number = 0): string {
     if (error === null || error === undefined) {

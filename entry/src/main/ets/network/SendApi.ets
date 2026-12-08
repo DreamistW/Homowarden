@@ -1,9 +1,14 @@
 import { AxiosError, AxiosInstance, AxiosRequestConfig, AxiosResponse } from '@ohos/axios';
-import { SendJson, SendWriteRequest } from '../model/SendModels';
+import { http } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
+import { fileIo } from '@kit.CoreFileKit';
+import { SendFileUploadResponse, SendJson, SendPreparedFile, SendType, SendWriteRequest } from '../model/SendModels';
 import { ResolvedServerEndpoints } from '../model/ServerEnvironment';
 import { AutoLockUtil } from '../utils/AutoLockUtil';
 import { CredentialStore } from '../utils/CredentialStore';
+import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { SessionTokenUtil } from '../utils/SessionTokenUtil';
+import { SendFileSource } from '../utils/SendFileSource';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { createHttpClient } from './HttpClient';
 import { getServerEndpoints } from './ServerEndpointResolver';
@@ -15,6 +20,19 @@ interface SendListResponse {
 
 /** 使用标准管理 UUID 验证记录路径与创建响应。 */
 const SEND_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** 服务端生成的附件 ID 和名称密文只能占用单个路径或表单字段。 */
+const FILE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const ENCRYPTED_NAME_PATTERN = /^2\.[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+$/;
+const FILE_UPLOAD_TIMEOUT = 120000;
+const DIRECT_FILE_UPLOAD_TIMEOUT = 15 * 60 * 1000;
+const AZURE_BLOCK_BYTES = 4 * 1024 * 1024;
+
+/** 区分常规请求、创建请求和需要识别上传限制的文件创建请求。 */
+enum SendRequestKind {
+  NORMAL,
+  CREATE,
+  CREATE_FILE
+}
 
 /** 将请求固定到打开时的会话与服务端；禁止旧异步任务跨账号读写。 */
 export class SendApiSession {
@@ -23,14 +41,18 @@ export class SendApiSession {
   readonly isVaultwarden: boolean;
   private readonly client: AxiosInstance;
   private readonly config: AxiosRequestConfig;
+  private readonly apiBaseUrl: string;
+  private readonly authorization: string;
   private readonly revision: number;
   private readonly owner: string;
 
   constructor(endpoints: ResolvedServerEndpoints, token: string, revision: number, owner: string) {
     this.vaultBaseUrl = endpoints.vaultBaseUrl;
     this.isVaultwarden = endpoints.serverName?.toLowerCase() === 'vaultwarden';
-    this.client = createHttpClient(endpoints.apiBaseUrl);
-    this.config = { headers: { Authorization: `Bearer ${token}` } };
+    this.apiBaseUrl = endpoints.apiBaseUrl;
+    this.client = createHttpClient(this.apiBaseUrl);
+    this.authorization = `Bearer ${token}`;
+    this.config = { headers: { Authorization: this.authorization } };
     this.revision = revision;
     this.owner = owner;
   }
@@ -65,7 +87,7 @@ export class SendApiSession {
   /** 新建写入没有通用幂等键，遇到不确定结果时不自动重发。 */
   async create(body: SendWriteRequest): Promise<SendJson> {
     const response: AxiosResponse<SendJson> =
-      await this.request<SendJson>(() => this.client.post('/sends', body, this.config), true);
+      await this.request<SendJson>(() => this.client.post('/sends', body, this.config), SendRequestKind.CREATE);
     const created = response.data;
     if (!created || typeof created.id !== 'string' || !SEND_ID_PATTERN.test(created.id) ||
       created.type !== body.type || created.key !== body.key) {
@@ -73,6 +95,164 @@ export class SendApiSession {
       throw new Error('send_create_unknown');
     }
     return created;
+  }
+
+  /** 预留附件记录并核验响应，避免向无关记录上传。 */
+  async createFile(body: SendWriteRequest): Promise<SendFileUploadResponse> {
+    const response: AxiosResponse<SendFileUploadResponse> = await this.request<SendFileUploadResponse>(
+      () => this.client.post('/sends/file/v2', body, this.config), SendRequestKind.CREATE_FILE);
+    const upload = response.data;
+    const send = upload?.sendResponse;
+    const file = send?.file;
+    if (!send?.id || !SEND_ID_PATTERN.test(send.id) || send.type !== SendType.FILE || send.key !== body.key ||
+      !file?.id || !FILE_ID_PATTERN.test(file.id) || !file.fileName || !ENCRYPTED_NAME_PATTERN.test(file.fileName) ||
+      file.fileName !== body.file?.fileName || (upload.fileUploadType !== 0 && upload.fileUploadType !== 1)) {
+      throw new Error('send_create_unknown');
+    }
+    return upload;
+  }
+
+  /** 自建直传用原站点授权；Azure 不携带账号令牌。明确拒绝返回提示码，未知结果抛出异常。 */
+  async uploadFile(upload: SendFileUploadResponse, prepared: SendPreparedFile): Promise<string> {
+    const send = upload.sendResponse;
+    const file = send?.file;
+    const path = `${this.recordPath(send?.id ?? '')}/file/${file?.id ?? ''}`;
+    if (upload.fileUploadType === 0) {
+      const response = await this.sendFileRequest(`${this.apiBaseUrl}${path}`, {
+        method: http.RequestMethod.POST,
+        readTimeout: DIRECT_FILE_UPLOAD_TIMEOUT,
+        header: { 'Authorization': this.authorization, 'Content-Type': 'multipart/form-data' },
+        multiFormDataList: [{
+          name: 'data', contentType: 'application/octet-stream', remoteFileName: file?.fileName ?? '',
+          filePath: prepared.path
+        }]
+      });
+      return this.checkFileUpload(response, false);
+    }
+    let response = await this.putAzureFile(upload.url ?? '', prepared);
+    if (response.responseCode === 403) {
+      // SAS 失效时只续期一次；不重复创建 Send。
+      const renewed: AxiosResponse<SendFileUploadResponse> = await this.request<SendFileUploadResponse>(
+        () => this.client.get(path, this.config));
+      response = await this.putAzureFile(renewed.data?.url ?? '', prepared);
+    }
+    return this.checkFileUpload(response, true);
+  }
+
+  /** Azure 逐块上传密文，所有块成功后才提交 Blob；上传请求不带应用令牌。 */
+  private async putAzureFile(address: string, prepared: SendPreparedFile): Promise<http.HttpResponse> {
+    const version = address.match(/[?&]sv=(\d{4}-\d{2}-\d{2})(?:&|$)/)?.[1];
+    if (!version || !/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[^#\s]*$/i.test(address)) {
+      throw new Error('send_file_upload_rejected');
+    }
+    this.assertCurrent();
+    const input = await fileIo.open(prepared.path, fileIo.OpenMode.READ_ONLY);
+    const blockIds: string[] = [];
+    try {
+      const encoder = new util.TextEncoder();
+      const base64 = new util.Base64Helper();
+      let remaining = prepared.size;
+      while (remaining > 0) {
+        this.assertCurrent();
+        const chunk = await SendFileSource.readChunk(input.fd, Math.min(AZURE_BLOCK_BYTES, remaining));
+        remaining -= chunk.length;
+        const blockId = base64.encodeToStringSync(encoder.encodeInto(`${blockIds.length}`.padStart(8, '0')));
+        const block = await this.sendFileRequest(`${address}&comp=block&blockid=${encodeURIComponent(blockId)}`, {
+          method: http.RequestMethod.PUT,
+          header: { 'Content-Type': 'application/octet-stream', 'x-ms-version': version },
+          extraData: chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength)
+        });
+        if (!this.isFileUploadSuccess(block, true)) {
+          return block;
+        }
+        blockIds.push(blockId);
+      }
+    } finally {
+      await fileIo.close(input);
+    }
+    const manifest = blockIds.map((id: string) => `<Latest>${id}</Latest>`).join('');
+    return await this.sendFileRequest(`${address}&comp=blocklist`, {
+      method: http.RequestMethod.PUT,
+      header: { 'Content-Type': 'application/xml', 'x-ms-blob-content-type': 'application/octet-stream',
+        'x-ms-version': version },
+      extraData: `<?xml version="1.0" encoding="utf-8"?><BlockList>${manifest}</BlockList>`
+    });
+  }
+
+  /** 每次传输明确限制等待时间；抛出的错误不包含上传地址。 */
+  private async sendFileRequest(address: string, options: http.HttpRequestOptions): Promise<http.HttpResponse> {
+    this.assertCurrent();
+    const request = http.createHttp();
+    options.connectTimeout = 15000;
+    options.readTimeout = options.readTimeout ?? FILE_UPLOAD_TIMEOUT;
+    options.expectDataType = http.HttpDataType.STRING;
+    try {
+      const result = await request.request(address, options);
+      this.assertCurrent();
+      return result;
+    } catch (_) {
+      this.assertCurrent();
+      throw new Error('send_file_upload_unknown');
+    } finally {
+      request.destroy();
+    }
+  }
+
+  /** 必须收到上传端点约定的空响应，反代页面不算成功。 */
+  private checkFileUpload(response: http.HttpResponse, azure: boolean): string {
+    const code = response.responseCode;
+    if (this.isFileUploadSuccess(response, azure)) {
+      return '';
+    }
+    // 只识别应用服务器的业务文案；Azure 错误可能包含上传地址或签名细节。
+    const message = !azure && (code === 400 || code === 403) && typeof response.result === 'string' ?
+      ErrorMessageUtil.getResponseUserMessage(response.result) : '';
+    const rejection = this.fileRejection(code, message);
+    if (rejection) {
+      return rejection;
+    }
+    if (code === 403 || code === 415) {
+      return 'send_file_upload_failed';
+    }
+    throw new Error('send_file_upload_unknown');
+  }
+
+  /** 只把已知的 Bitwarden／Vaultwarden 拒绝原因映射为本地提示；裸 403 不代表缺少高级权益。 */
+  private fileRejection(status: number | undefined, message: string): string {
+    if (status === 413) {
+      return 'send_file_server_size_limit';
+    }
+    if (status !== 400 && status !== 403) {
+      return '';
+    }
+    if (/\b(?:you must have premium status to use file sends|file(?: type)? sends require (?:a )?premium membership)\b/i
+      .test(message)) {
+      return 'send_file_premium_required';
+    }
+    if (/\b(?:verify your email address|your email address must be verified|your email address is not verified)\b/i
+      .test(message)) {
+      return 'send_file_email_unverified';
+    }
+    if (/\b(?:not enough storage available|send storage limit (?:reached|exceeded))\b/i.test(message)) {
+      return 'send_file_storage_limit';
+    }
+    if (/\b(?:due to an enterprise policy|this organization cannot use file sends)\b/i.test(message)) {
+      return 'send_file_policy_rejected';
+    }
+    if (/\bfile uploads are disabled\b/i.test(message)) {
+      return 'send_file_upload_disabled';
+    }
+    if (/\bmax file size is \d/i.test(message)) {
+      return 'send_file_server_size_limit';
+    }
+    return '';
+  }
+
+  /** 直传和 Azure 的成功状态不同，但都必须是空响应。 */
+  private isFileUploadSuccess(response: http.HttpResponse, azure: boolean): boolean {
+    const code = response.responseCode;
+    return (azure ? code === 201 : (code === 200 || code === 204)) &&
+      (response.result == null || response.result === '');
   }
 
   /** 更新已有记录，密钥和隐藏字段由调用方保留。 */
@@ -119,21 +299,34 @@ export class SendApiSession {
   }
 
   /** 禁止将不受信的服务端消息、请求头或响应正文传给业务层。 */
-  private async request<T>(execute: () => Promise<AxiosResponse<T>>, create: boolean = false): Promise<AxiosResponse<T>> {
+  private async request<T>(execute: () => Promise<AxiosResponse<T>>,
+    kind: SendRequestKind = SendRequestKind.NORMAL): Promise<AxiosResponse<T>> {
     this.assertCurrent();
     let response: AxiosResponse<T>;
     try {
       response = await execute();
     } catch (error) {
       this.assertCurrent();
-      const status = (error as AxiosError).response?.status;
+      const status = (error as AxiosError).response?.status ??
+        ErrorMessageUtil.getDiagnosticCodes(error as Object).httpStatus ?? undefined;
+      if (kind === SendRequestKind.CREATE_FILE && status !== undefined && status >= 400 && status < 500 &&
+        status !== 401 && status !== 408) {
+        const rejection = this.fileRejection(status, ErrorMessageUtil.getUserMessage(error as Object));
+        if (rejection) {
+          throw new Error(rejection);
+        }
+        // 其余拒绝只提示能确认的原因，不透传服务端原文。
+        throw new Error(status === 403 ? 'send_file_forbidden' : status === 404 ? 'send_file_endpoint_unavailable' :
+          'send_file_create_rejected');
+      }
       if (status === 401 || status === 403) {
         throw new Error(status === 401 ? 'send_session_expired' : 'send_forbidden');
       }
       if (status === 404) {
         throw new Error('send_not_found');
       }
-      if (create && (status === undefined || status >= 500)) {
+      if (kind !== SendRequestKind.NORMAL && (status === undefined || status >= 500 ||
+        (kind === SendRequestKind.CREATE_FILE && status === 408))) {
         throw new Error('send_create_unknown');
       }
       throw new Error('send_request_failed');

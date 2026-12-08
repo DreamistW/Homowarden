@@ -12,6 +12,7 @@ const US_SEND_URL = 'https://send.bitwarden.com/#';
 
 /** Send 独立密钥与分享链接的 Bitwarden 协议编解码。 */
 export class SendCodec {
+  static readonly FILE_HEADER_BYTES = 1 + 16 + 32;
   /** 为新 Send 生成独立随机种子。 */
   static createSeed(): Promise<Uint8Array> {
     return CryptoUtil.generateRandom(SEND_SEED_BYTES);
@@ -21,6 +22,56 @@ export class SendCodec {
   static derivePasswordProof(password: string, seed: Uint8Array): Promise<string> {
     SendCodec.assertSeedLength(seed);
     return CryptoUtil.deriveKeyPBKDF2(password, seed, SEND_PASSWORD_ITERATIONS);
+  }
+
+  /** 密文分块写出，完成后返回应写在文件开头的类型、IV 和认证标签。 */
+  static async encryptFile(read: () => Promise<Uint8Array>, write: (data: Uint8Array) => Promise<void>,
+    key: string, assertCurrent: () => void): Promise<Uint8Array> {
+    const keyBytes = new util.Base64Helper().decodeSync(key);
+    const encKey = keyBytes.slice(0, 32);
+    const macKey = keyBytes.slice(32);
+    try {
+      if (keyBytes.length !== USER_KEY_BYTES) {
+        throw new Error('send_key_invalid');
+      }
+      const iv = await CryptoUtil.generateRandom(16);
+      const cipher = await CryptoUtil.createAESCBCEncryptor(iv, encKey);
+      const mac = cryptoFramework.createMac('SHA256');
+      await mac.init(await CryptoUtil.genSymKeyByData(macKey));
+      await mac.update({ data: iv });
+      let plain = await read();
+      while (plain.length > 0) {
+        let encrypted: cryptoFramework.DataBlob;
+        try {
+          assertCurrent();
+          encrypted = await cipher.update({ data: plain });
+        } finally {
+          plain.fill(0);
+        }
+        if (encrypted?.data?.length) {
+          await mac.update(encrypted);
+          await write(encrypted.data);
+        }
+        plain = await read();
+      }
+      assertCurrent();
+      const tail = await cipher.doFinal(null);
+      if (!tail?.data?.length) {
+        throw new Error('send_file_crypto_failed');
+      }
+      await mac.update(tail);
+      await write(tail.data);
+      const tag = await mac.doFinal();
+      const header = new Uint8Array(SendCodec.FILE_HEADER_BYTES);
+      header[0] = 2;
+      header.set(iv, 1);
+      header.set(tag.data, 1 + iv.length);
+      return header;
+    } finally {
+      keyBytes.fill(0);
+      encKey.fill(0);
+      macKey.fill(0);
+    }
   }
 
   /** 用用户密钥包裹未经 UTF-8 或 Base64 转换的种子字节。 */

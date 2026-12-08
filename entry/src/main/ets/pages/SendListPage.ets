@@ -162,7 +162,7 @@ export struct SendListPage {
     }
   }
 
-  /** 在本地匹配名称，保留服务层的名称排序及现有文件占位。 */
+  /** 在本地匹配名称，保留服务层的名称排序。 */
   private applyFilter(): void {
     const query = this.searchText.trim().toLowerCase();
     this.visibleItems = this.viewModel.items.filter((item: SendSummary) =>
@@ -261,10 +261,12 @@ export struct SendListPage {
     Column() {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
-          Image($r('app.media.icon_cipher_note'))
+          Image(item.type === SendType.FILE ? $r('app.media.icon_send_attachment') : $r('app.media.icon_cipher_note'))
             .width(22)
             .height(22)
             .fillColor($r('app.color.send_text_secondary'))
+            .accessibilityText(item.type === SendType.FILE ? $r('app.string.send_filter_file') :
+              (item.type === SendType.TEXT ? $r('app.string.send_field_text') : $r('app.string.common_unknown')))
         }
         .width(40)
         .height(40)
@@ -303,7 +305,7 @@ export struct SendListPage {
     .width('100%')
     .accessibilityGroup(true)
     .onClick(() => {
-      // 只传 ID；受保护或未知 Send 由详情页自行判定为不可编辑
+      // 只传 ID；详情页读取记录后判断是否支持编辑。
       this.onOpen(item.id);
     })
   }

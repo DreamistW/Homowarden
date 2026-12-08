@@ -331,22 +331,23 @@ export class CryptoUtil {
    */
   static async encryptAESCBC(plainText: string | Uint8Array, iv: Uint8Array, key: Uint8Array): Promise<string> {
     try {
-      const cipherBlob: cryptoFramework.DataBlob =
-        { data: typeof plainText === 'string' ? new util.TextEncoder().encodeInto(plainText) : plainText };
-      let cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
-      const symKey = await CryptoUtil.genSymKeyByData(key);
-      const paramSpec: cryptoFramework.IvParamsSpec = {
-        algName: 'IvParamsSpec',
-        iv: { data: iv },
-      }
-      await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, symKey, paramSpec);
-      let cipherData = await cipher.doFinal(cipherBlob);
+      const cipher = await CryptoUtil.createAESCBCEncryptor(iv, key);
+      const data = typeof plainText === 'string' ? new util.TextEncoder().encodeInto(plainText) : plainText;
+      const cipherData = await cipher.doFinal({ data });
       return new util.Base64Helper().encodeToStringSync(cipherData.data);
     } catch (err) {
       const error = err as BusinessError;
       Logger.error(`Failed to encrypt, error message: ${error.message}`);
       throw new Error(err);
     }
+  }
+
+  /** 初始化文本和文件共用的 AES-256-CBC PKCS7 加密器。 */
+  static async createAESCBCEncryptor(iv: Uint8Array, key: Uint8Array): Promise<cryptoFramework.Cipher> {
+    const cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
+    const spec: cryptoFramework.IvParamsSpec = { algName: 'IvParamsSpec', iv: { data: iv } };
+    await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, await CryptoUtil.genSymKeyByData(key), spec);
+    return cipher;
   }
 
   /**

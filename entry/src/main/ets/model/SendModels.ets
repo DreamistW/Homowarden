@@ -1,4 +1,4 @@
-/** Send 类型；首版只支持文本 Send 的读写，文件 Send 仅做安全占位。 */
+/** 可管理的 Send 类型；其他服务端类型只显示占位。 */
 export enum SendType {
   TEXT = 0,
   FILE = 1
@@ -18,7 +18,7 @@ export interface SendSummary {
   maxAccessCount: number | null;
   expirationDate: string | null;
   deletionDate: string;
-  /** 仅公开或密码保护的文本 Send，且链接密钥可解时才允许编辑。 */
+  /** 只有支持的内容与认证类型，且链接密钥可解时才允许编辑。 */
   editable: boolean;
   /** 未知类型、不支持的子类型或密文无法解密时为 true，UI 不得展示其中的内容。 */
   unreadable: boolean;
@@ -31,6 +31,8 @@ export interface SendDetail extends SendSummary {
   hideEmail: boolean;
   /** 文本 Send 的接收方打开链接时是否默认折叠正文。 */
   hideText: boolean;
+  fileName: string;
+  fileSizeName: string;
   /** 仅记录密码保护状态；服务端验证值不会进入界面。 */
   hasPassword: boolean;
   /** 打开详情时读取的服务端版本，用于拒绝覆盖新版本。 */
@@ -38,11 +40,14 @@ export interface SendDetail extends SendSummary {
 }
 
 export interface SendDraft {
+  type: SendType;
   name: string;
   text: string;
   notes: string;
   hideEmail: boolean;
   hideText: boolean;
+  /** 新建文件 Send 时使用系统选择器授予的临时 URI；编辑不替换原附件。 */
+  file: SendLocalFile | null;
   /** null 表示不设置新密码，已有密码保持不变。 */
   newPassword: string | null;
   /** 只有明确点击移除，保存时才清除已有密码。 */
@@ -52,24 +57,38 @@ export interface SendDraft {
   maxAccessCount: number | null;
 }
 
+/** 本次表单选择的本地文件，不保存到路由或数据库。 */
+export interface SendLocalFile {
+  uri: string;
+  name: string;
+  size: number;
+  /** 应用私有缓存目录，仅存放上传前的加密文件。 */
+  cacheDir: string;
+}
+
+/** 已准备好的加密附件，只包含缓存路径与加密后的大小。 */
+export interface SendPreparedFile {
+  path: string;
+  size: number;
+}
+
 /** 文本字段负载；hidden 控制接收方打开链接时的正文显示。 */
 export interface SendTextPayload {
   text?: string | null;
   hidden?: boolean | null;
 }
 
-/** 文件负载；首版不解析，只在回写时原样保留。 */
+/** 服务端文件元数据；名称密文，大小可能为数字或字符串。 */
 export interface SendFilePayload {
   id?: string | null;
   fileName?: string | null;
-  size?: string | null;
+  size?: number | string | null;
   sizeName?: string | null;
 }
 
 /**
  * 服务器 Send JSON（US / Vaultwarden 均为 camelCase）。
- * 只声明本实现读写到的字段；password、hideEmail、notes、emails、authType
- * 等未在界面暴露的字段在回写时原样保留。
+ * notes 是仅供所有者读取的密文；password 是服务端保存的验证值。
  */
 export interface SendJson {
   id?: string | null;
@@ -101,6 +120,8 @@ export interface SendWriteRequest {
   notes: string | null;
   text: SendTextPayload | null;
   file: SendFilePayload | null;
+  /** 创建文件 Send 时为加密后文件的字节数。 */
+  fileLength?: number;
   key: string | null;
   maxAccessCount: number | null;
   disabled: boolean;
@@ -112,4 +133,11 @@ export interface SendWriteRequest {
   authType: number | null;
   /** 空认证统一写 null；只有保留原有邮箱认证时才回写原值。 */
   emails: string | string[] | null;
+}
+
+/** 文件创建或 Azure 上传地址续期的响应。 */
+export interface SendFileUploadResponse {
+  url?: string | null;
+  fileUploadType?: number | null;
+  sendResponse?: SendJson | null;
 }

@@ -1,4 +1,5 @@
 import { describe, it, expect } from '@ohos/hypium';
+import { util } from '@kit.ArkTS';
 import { CryptoUtil } from '../../../main/ets/utils/CryptoUtil';
 import { SendCodec } from '../../../main/ets/utils/SendCodec';
 
@@ -79,6 +80,41 @@ export default function sendCodecTest(): void {
         }
       } finally {
         seed.fill(0);
+      }
+    });
+
+    /** 按上游二进制布局拆包，用文本 EncString 验证跨块 MAC 与还原后的原始字节。 */
+    it('encryptsFileWithBitwardenBinaryLayout', 0, async () => {
+      const input = new Uint8Array(256 * 1024 + 17);
+      input[0] = 255;
+      input[256 * 1024] = 128;
+      input[input.length - 1] = 17;
+      const base64 = new util.Base64Helper();
+      const key = base64.decodeSync(SDK_USER_KEY);
+      try {
+        const result = new Uint8Array(49 + (Math.floor(input.length / 16) + 1) * 16);
+        let readOffset = 0;
+        let writeOffset = 49;
+        const header = await SendCodec.encryptFile(async () => {
+          const chunk = input.slice(readOffset, readOffset + 256 * 1024);
+          readOffset += chunk.length;
+          return chunk;
+        }, async (bytes: Uint8Array) => {
+          result.set(bytes, writeOffset);
+          writeOffset += bytes.length;
+        }, SDK_USER_KEY, () => {});
+        result.set(header, 0);
+        expect(result[0]).assertEqual(2);
+        expect(writeOffset).assertEqual(result.length);
+        const iv = base64.encodeToStringSync(result.subarray(1, 17));
+        const tag = base64.encodeToStringSync(result.subarray(17, 49));
+        const data = base64.encodeToStringSync(result.subarray(49));
+        const field = `2.${iv}|${data}|${tag}`;
+        expect(await CryptoUtil.verifyHMAC(field, key.subarray(32))).assertTrue();
+        const decrypted = await CryptoUtil.decryptAESCBC(field, key.subarray(0, 32));
+        expect(decrypted === base64.encodeToStringSync(input)).assertTrue();
+      } finally {
+        key.fill(0);
       }
     });
   });

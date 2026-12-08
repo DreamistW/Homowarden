@@ -1,12 +1,12 @@
 import { SendDetail, SendDraft } from '../model/SendModels';
 import { SendService } from '../utils/SendService';
 
-/** 文本 Send 详情的读写封装；明文只保存在本对象里，由页面负责清空。 */
+/** 文本与文件 Send 详情的读写封装，由页面管理显示状态。 */
 export class SendDetailViewModel {
   detail: SendDetail | null = null;
   lastError: Object | null = null;
 
-  /** 读取详情；受密码保护或类型未知时仍返回摘要状态，由页面禁止编辑。 */
+  /** 读取详情；类型或认证方式不受支持时由页面禁止编辑。 */
   async load(id: string): Promise<boolean> {
     try {
       const detail: SendDetail = await SendService.get(id);

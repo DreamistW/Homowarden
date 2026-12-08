@@ -10,12 +10,13 @@ import { ConfirmDialog } from '../component/ConfirmDialog';
 import { DetailRouter } from '../utils/DetailRouter';
 import { DetailLeaveGuard, DetailLeaveHandler } from '../utils/DetailLeaveGuard';
 import { LocaleUtil } from '../localization/LocaleUtil';
-import { SendDetail, SendDraft, SendType } from '../model/SendModels';
+import { SendDetail, SendDraft, SendLocalFile, SendType } from '../model/SendModels';
+import { SendFileSource } from '../utils/SendFileSource';
 import { SendDetailViewModel } from '../viewmodel/SendDetailViewModel';
 import { SendListStatus, SendListViewModel } from '../viewmodel/SendListViewModel';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 
-/** 详情路由只携带 Send ID 和回调，不携带明文或链接密钥。 */
+/** 详情路由只携带 Send ID 和回调，不携带明文、附件 URI 或密钥。 */
 export interface SendDetailParams {
   id: string;
   onChanged: () => void;
@@ -41,6 +42,7 @@ enum SendLinkAction {
 
 /** 表单快照，用于判断编辑是否存在未保存改动。 */
 interface SendFormSnapshot {
+  type: SendType;
   name: string;
   text: string;
   notes: string;
@@ -64,10 +66,13 @@ export struct SendDetailPage {
   @State isToggling: boolean = false;
   @State isRemovingSend: boolean = false;
   @State linkAction: SendLinkAction | null = null;
+  @State isPickingSendFile: boolean = false;
   @State detail: SendDetail | null = null;
   @State now: number = Date.now();
   // 表单草稿
   @State name: string = '';
+  @State sendType: SendType = SendType.TEXT;
+  @State selectedFile: SendLocalFile | null = null;
   @State text: string = '';
   @State notes: string = '';
   @State hideEmail: boolean = false;
@@ -90,6 +95,10 @@ export struct SendDetailPage {
   private originalSnapshot: string = '';
   private createOutcomeUnknown: boolean = false;
   private statusTimer: number = -1;
+  private typeOptions: AppDropdownOption[] = [
+    AppDropdownOption.create($r('app.string.send_field_text'), SendType.TEXT),
+    AppDropdownOption.create($r('app.string.send_filter_file'), SendType.FILE)
+  ];
   // 离开确认被会话变化打断时用于回放 onStay，复位 DetailLeaveGuard 的未决请求
   private pendingLeaveOnStay: (() => void) | null = null;
   /** 缩放时丢弃草稿；只等待已提交的写入结束，避免重复请求或漏刷列表。 */
@@ -166,6 +175,7 @@ export struct SendDetailPage {
     this.isMounted = false;
     this.loadGeneration++;
     this.linkAction = null;
+    this.isPickingSendFile = false;
     this.stopStatusTimer();
     this.pendingLeaveOnStay = null;
     DetailLeaveGuard.unregister(this.leaveHandler);
@@ -244,6 +254,7 @@ export struct SendDetailPage {
     this.isToggling = false;
     this.isRemovingSend = false;
     this.linkAction = null;
+    this.isPickingSendFile = false;
     this.originalSnapshot = '';
     this.createOutcomeUnknown = false;
     this.detail = null;
@@ -266,6 +277,8 @@ export struct SendDetailPage {
 
   private resetDraft(): void {
     this.name = '';
+    this.sendType = SendType.TEXT;
+    this.selectedFile = null;
     this.text = '';
     this.notes = '';
     this.hideEmail = false;
@@ -323,6 +336,8 @@ export struct SendDetailPage {
   /** 回填草稿：已有时间一律保留真实 ISO，只有用户改选预设才相对计算。 */
   private applyDraft(detail: SendDetail): void {
     this.name = detail.name;
+    this.sendType = detail.type ?? SendType.TEXT;
+    this.selectedFile = null;
     this.text = detail.text;
     this.notes = detail.notes;
     this.hideEmail = detail.hideEmail;
@@ -390,12 +405,13 @@ export struct SendDetailPage {
 
   private hasUnsavedChanges(): boolean {
     // 新密码不写入用于比较的 JSON 快照。
-    return this.isEditable && (this.newPassword.length > 0 || this.removePassword ||
+    return this.isEditable && (this.selectedFile !== null || this.newPassword.length > 0 || this.removePassword ||
       JSON.stringify(this.formSnapshot()) !== this.originalSnapshot);
   }
 
   private formSnapshot(): SendFormSnapshot {
     return {
+      type: this.sendType,
       name: this.name,
       text: this.text,
       notes: this.notes,
@@ -463,6 +479,38 @@ export struct SendDetailPage {
       });
   }
 
+  /** 系统文件选择结果只回填仍处于原解锁会话的文件草稿。 */
+  private async selectSendFile(): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!context || this.isSaving || this.isPickingSendFile) {
+      return;
+    }
+    const revision = this.vaultSessionRevision;
+    const generation = this.loadGeneration;
+    const isCurrent = (): boolean => this.isMounted && revision === this.vaultSessionRevision &&
+      generation === this.loadGeneration && VaultViewModel.isSessionActive();
+    this.isPickingSendFile = true;
+    try {
+      const file = await SendFileSource.select(context);
+      if (file && isCurrent() && this.isEditable && this.sendType === SendType.FILE) {
+        this.selectedFile = file;
+        if (!this.name.trim()) {
+          this.name = file.name;
+        }
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        const code = (error as Error).message;
+        AppErrorDialog.show(this.getUIContext(), this.saveErrorText(code === 'send_file_too_large' ? code :
+          'send_file_read_failed'));
+      }
+    } finally {
+      if (isCurrent()) {
+        this.isPickingSendFile = false;
+      }
+    }
+  }
+
   /** 组装 ISO 时间；保留选项原样回写服务端已有时间。 */
   private buildDraft(): SendDraft | null {
     const name = this.name.trim();
@@ -470,8 +518,12 @@ export struct SendDetailPage {
       AppErrorDialog.show(this.getUIContext(), $r('app.string.send_name_required'));
       return null;
     }
-    if (this.text.trim().length === 0) {
+    if (this.sendType === SendType.TEXT && this.text.trim().length === 0) {
       AppErrorDialog.show(this.getUIContext(), $r('app.string.send_text_required'));
+      return null;
+    }
+    if (this.sendType === SendType.FILE && this.isNewDraft() && !this.selectedFile) {
+      AppErrorDialog.show(this.getUIContext(), $r('app.string.send_file_required'));
       return null;
     }
     if (this.newPassword.length > 0 && this.newPassword.trim().length === 0) {
@@ -502,11 +554,13 @@ export struct SendDetailPage {
       deletionDate = new Date(now + days * DAY_SECONDS * 1000).toISOString();
     }
     const draft: SendDraft = {
+      type: this.sendType,
       name: name,
       text: this.text,
       notes: this.notes,
       hideEmail: this.hideEmail,
       hideText: this.hideText,
+      file: this.selectedFile,
       newPassword: this.newPassword.length === 0 ? null : this.newPassword,
       removePassword: this.removePassword,
       expirationDate: expirationDate,
@@ -517,7 +571,8 @@ export struct SendDetailPage {
   }
 
   private async save(retryConfirmed: boolean = false): Promise<void> {
-    if (this.isSaving || this.isToggling || this.isRemovingSend || !VaultViewModel.isSessionActive()) {
+    if (this.isSaving || this.isToggling || this.isRemovingSend || this.isPickingSendFile ||
+      !VaultViewModel.isSessionActive()) {
       return;
     }
     if (this.createOutcomeUnknown && !retryConfirmed) {
@@ -553,12 +608,13 @@ export struct SendDetailPage {
       }
       if (!result) {
         const failure = (this.viewModel.lastError as Error | null)?.message;
-        const unknownOutcome = !id && failure === 'send_create_unknown';
+        const unknownOutcome = !id && (failure === 'send_create_unknown' || failure === 'send_file_upload_unknown');
         if (unknownOutcome) {
           // 服务端可能已保存：触发列表重拉，保留表单，绝不自动重发
           this.createOutcomeUnknown = true;
           this.notifyChanged();
-          AppErrorDialog.show(this.getUIContext(), $r('app.string.send_create_unknown_outcome'));
+          AppErrorDialog.show(this.getUIContext(), failure === 'send_file_upload_unknown' ?
+            $r('app.string.send_file_upload_unknown') : $r('app.string.send_create_unknown_outcome'));
           return;
         }
         AppErrorDialog.show(this.getUIContext(), this.saveErrorText(failure));
@@ -568,6 +624,7 @@ export struct SendDetailPage {
       this.originalSnapshot = '';
       this.newPassword = '';
       this.removePassword = false;
+      this.selectedFile = null;
       this.createOutcomeUnknown = false;
       this.notifyChanged();
       AppToast.show(this.getUIContext(),
@@ -610,6 +667,36 @@ export struct SendDetailPage {
         return $r('app.string.send_password_not_saved');
       case 'send_password_not_removed':
         return $r('app.string.send_password_not_removed');
+      case 'send_file_required':
+        return $r('app.string.send_file_required');
+      case 'send_file_too_large':
+        return $r('app.string.send_file_too_large');
+      case 'send_file_read_failed':
+        return $r('app.string.send_file_read_failed');
+      case 'send_file_crypto_failed':
+        return $r('app.string.send_file_crypto_failed');
+      case 'send_file_upload_failed':
+        return $r('app.string.send_file_upload_failed');
+      case 'send_file_premium_required':
+        return $r('app.string.send_file_premium_required');
+      case 'send_file_email_unverified':
+        return $r('app.string.send_file_email_unverified');
+      case 'send_file_storage_limit':
+        return $r('app.string.send_file_storage_limit');
+      case 'send_file_server_size_limit':
+        return $r('app.string.send_file_server_size_limit');
+      case 'send_file_policy_rejected':
+        return $r('app.string.send_file_policy_rejected');
+      case 'send_file_upload_disabled':
+        return $r('app.string.send_file_upload_disabled');
+      case 'send_file_forbidden':
+        return $r('app.string.send_file_forbidden');
+      case 'send_file_endpoint_unavailable':
+        return $r('app.string.send_file_endpoint_unavailable');
+      case 'send_file_create_rejected':
+        return $r('app.string.send_file_create_rejected');
+      case 'send_session_expired':
+        return $r('app.string.send_session_expired');
       default:
         return $r('app.string.error_save_failed');
     }
@@ -923,14 +1010,19 @@ export struct SendDetailPage {
       if (!item.unreadable) {
         this.linkActions()
       }
-      this.readOnlyField($r('app.string.send_field_text'),
-        item.unreadable ? $r('app.string.send_unreadable_description') : item.text, item.unreadable)
+      this.readOnlyField(item.type === SendType.FILE ? $r('app.string.send_filter_file') : $r('app.string.send_field_text'),
+        item.unreadable ? $r('app.string.send_unreadable_description') :
+          (item.type === SendType.FILE ? item.fileName : item.text), item.unreadable)
       if (!item.unreadable && item.notes.length > 0) {
         this.readOnlyField($r('app.string.send_private_notes'), item.notes, false)
       }
 
       Column() {
-        if (item.type === SendType.TEXT) {
+        if (item.type === SendType.FILE && !item.unreadable && item.fileSizeName) {
+          this.metaRow($r('app.string.send_file_size'), item.fileSizeName)
+          Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+        }
+        if (item.type === SendType.TEXT || item.type === SendType.FILE) {
           this.metaRow($r('app.string.send_password'), item.hasPassword ?
             $r('app.string.send_password_set') : $r('app.string.send_password_not_set'))
           Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
@@ -1070,6 +1162,23 @@ export struct SendDetailPage {
   @Builder
   private buildEditContent() {
     Column() {
+      if (this.isNewDraft()) {
+        Column() {
+          this.fieldLabel($r('app.string.send_filter_type'))
+          AppDropdown({
+            options: this.typeOptions,
+            value: this.sendType,
+            accessibilityLabel: $r('app.string.send_filter_type'),
+            onChange: (value: number) => {
+              if (!this.isSaving) {
+                this.sendType = value === SendType.FILE ? SendType.FILE : SendType.TEXT;
+              }
+            }
+          })
+        }
+        .width('100%')
+        .margin({ bottom: 16 })
+      }
       Column() {
         this.fieldLabel($r('app.string.send_field_name'))
         TextInput({ text: this.name, placeholder: $r('app.string.send_field_name') })
@@ -1082,18 +1191,22 @@ export struct SendDetailPage {
       .width('100%')
       .margin({ bottom: 16 })
 
-      Column() {
-        this.fieldLabel($r('app.string.send_field_text'))
-        TextArea({ text: this.text, placeholder: $r('app.string.send_field_text') })
-          .accessibilityText($r('app.string.send_field_text'))
-          .fontSize(15)
-          .constraintSize({ minHeight: 96 })
-          .onChange((value: string) => {
-            this.text = value;
-          })
+      if (this.sendType === SendType.TEXT) {
+        Column() {
+          this.fieldLabel($r('app.string.send_field_text'))
+          TextArea({ text: this.text, placeholder: $r('app.string.send_field_text') })
+            .accessibilityText($r('app.string.send_field_text'))
+            .fontSize(15)
+            .constraintSize({ minHeight: 96 })
+            .onChange((value: string) => {
+              this.text = value;
+            })
+        }
+        .width('100%')
+        .margin({ bottom: 16 })
+      } else {
+        this.buildFileField()
       }
-      .width('100%')
-      .margin({ bottom: 16 })
 
       Column() {
         this.fieldLabel($r('app.string.send_private_notes'))
@@ -1149,9 +1262,11 @@ export struct SendDetailPage {
       this.privacySwitch($r('app.string.send_hide_email'), this.hideEmail, (value: boolean) => {
         this.hideEmail = value;
       })
-      this.privacySwitch($r('app.string.send_hide_text'), this.hideText, (value: boolean) => {
-        this.hideText = value;
-      })
+      if (this.sendType === SendType.TEXT) {
+        this.privacySwitch($r('app.string.send_hide_text'), this.hideText, (value: boolean) => {
+          this.hideText = value;
+        })
+      }
 
       Column() {
         this.fieldLabel($r('app.string.send_field_expiration'))
@@ -1202,6 +1317,41 @@ export struct SendDetailPage {
     }
     .width('100%')
     .padding(16)
+  }
+
+  /** 文件行显示当前文件名或占位；只有新建 Send 时可以选择文件。 */
+  @Builder
+  private buildFileField() {
+    Column({ space: 6 }) {
+      Row({ space: 12 }) {
+        Text($r('app.string.send_filter_file'))
+          .fontSize(12)
+          .fontColor($r('app.color.cipher_label_foreground'))
+        Text(this.selectedFile?.name || this.detail?.fileName || $r('app.string.send_file_not_selected'))
+          .fontSize(15)
+          .fontColor(this.selectedFile?.name || this.detail?.fileName ? $r('app.color.send_text_primary') :
+            $r('app.color.cipher_label_foreground'))
+          .textAlign(TextAlign.End)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ top: 14, bottom: 14 })
+      if (this.isNewDraft()) {
+        AdaptiveTextButton({
+          text: $r('app.string.send_file_select'),
+          barWidth: 160,
+          barHeight: 40,
+          barBottomMargin: 0,
+          buttonEnabled: !this.isSaving && !this.isPickingSendFile,
+          onButtonClick: () => { void this.selectSendFile(); }
+        })
+      }
+    }
+    .alignItems(HorizontalAlign.Center)
+    .width('100%')
+    .margin({ bottom: 16 })
   }
 
   build() {

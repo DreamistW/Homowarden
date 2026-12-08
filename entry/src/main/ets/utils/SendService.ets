@@ -1,10 +1,13 @@
-import { SendDetail, SendDraft, SendJson, SendSummary, SendType, SendWriteRequest } from '../model/SendModels';
+import {
+  SendDetail, SendDraft, SendJson, SendLocalFile, SendPreparedFile, SendSummary, SendType, SendWriteRequest
+} from '../model/SendModels';
 import { SendApi, SendApiSession } from '../network/SendApi';
 import { MASTER_KEY, USER_KEY } from './Constants';
 import { CredentialStore } from './CredentialStore';
 import { CryptoUtil } from './CryptoUtil';
 import { LocaleUtil } from '../localization/LocaleUtil';
 import { SendCodec } from './SendCodec';
+import { SendFileSource } from './SendFileSource';
 
 /** 官方云与 Vaultwarden 共用的 Send 认证值和请求限制。 */
 const PASSWORD_AUTH = 1;
@@ -14,7 +17,7 @@ const MAX_ACCESS_COUNT = 2147483647;
 const MIN_FUTURE_MS = 60 * 1000;
 const MAX_LIFETIME_MS = 31 * 24 * 60 * 60 * 1000;
 
-/** 在线读取和变更文本 Send，明文与密钥仅供当前解锁会话使用。 */
+/** 在线管理文本与文件 Send，明文与密钥仅供当前解锁会话使用。 */
 export class SendService {
   /** 按解密后的名称升序列出摘要；不可读条目放在末尾。 */
   static async list(): Promise<SendSummary[]> {
@@ -40,7 +43,7 @@ export class SendService {
     });
   }
 
-  /** 查看详情时才解密正文和私密备注。 */
+  /** 查看详情时才解密正文、附件名称和私密备注。 */
   static async get(id: string): Promise<SendDetail> {
     const api = await SendApi.open();
     const item = await api.get(id);
@@ -56,6 +59,9 @@ export class SendService {
     const existing = id.length > 0 ? await api.get(id) : null;
     if (existing) {
       SendService.assertRevision(existing, expectedRevision);
+      if (existing.type !== draft.type) {
+        throw new Error('send_changed');
+      }
     }
     const userKey = await SendService.userKey(api);
     const wrapped = existing ? SendService.editableKey(existing) : '';
@@ -63,7 +69,7 @@ export class SendService {
     try {
       const key = await SendCodec.deriveKey(seed);
       const name = await CryptoUtil.encryptField(draft.name, key);
-      const text = await CryptoUtil.encryptField(draft.text, key);
+      const text = draft.type === SendType.TEXT ? await CryptoUtil.encryptField(draft.text, key) : '';
       const notes = await CryptoUtil.encryptField(draft.notes, key);
       if (name.length > MAX_FIELD_LENGTH || text.length > MAX_FIELD_LENGTH || notes.length > MAX_FIELD_LENGTH) {
         throw new Error('send_limit');
@@ -73,13 +79,13 @@ export class SendService {
       const removePassword = draft.removePassword && wasProtected;
       const password = draft.newPassword === null ? null : await SendCodec.derivePasswordProof(draft.newPassword, seed);
       const body: SendWriteRequest = {
-        type: SendType.TEXT,
+        type: draft.type,
         authType: removePassword ? NO_AUTH : SendService.writeAuthType(api, wasProtected, password !== null),
         emails: null,
         password,
         name,
         notes: notes || null,
-        text: { text: text || null, hidden: draft.hideText },
+        text: draft.type === SendType.TEXT ? { text: text || null, hidden: draft.hideText } : null,
         file: null,
         key: existing ? wrapped : await SendCodec.wrapSeed(seed, userKey),
         maxAccessCount: draft.maxAccessCount,
@@ -106,6 +112,11 @@ export class SendService {
           (password === null && wasProtected && !SendService.hasPassword(updated))) {
           throw new Error('send_password_not_saved');
         }
+      } else if (draft.type === SendType.FILE) {
+        if (!draft.file) {
+          throw new Error('send_file_required');
+        }
+        await SendService.createFile(api, body, draft.file, key);
       } else {
         const created = await api.create(body);
         if (!SendService.matchesPrivacyOptions(created, body) || (password !== null && !created.password)) {
@@ -145,6 +156,61 @@ export class SendService {
     }
   }
 
+  /** 先读入并加密，再预留服务端记录；上传结果不确认时不自动重发。 */
+  private static async createFile(api: SendApiSession, body: SendWriteRequest, source: SendLocalFile,
+    key: string): Promise<void> {
+    const fileName = await CryptoUtil.encryptField(source.name, key);
+    if (fileName.length > MAX_FIELD_LENGTH) {
+      throw new Error('send_limit');
+    }
+    let prepared: SendPreparedFile;
+    try {
+      prepared = await SendFileSource.prepare(source, key, () => api.assertCurrent());
+    } catch (error) {
+      api.assertCurrent();
+      const code = (error as Error).message;
+      throw new Error(code === 'send_file_too_large' || code === 'send_file_crypto_failed' ? code :
+        'send_file_read_failed');
+    }
+    try {
+      body.file = { fileName };
+      body.fileLength = prepared.size;
+      const upload = await api.createFile(body);
+      const created = upload.sendResponse;
+      let rejection = 'send_file_upload_failed';
+      try {
+        if (created && SendService.matchesPrivacyOptions(created, body) && (!body.password || created.password)) {
+          rejection = await api.uploadFile(upload, prepared);
+        }
+      } catch (error) {
+        api.assertCurrent();
+        if ((error as Error).message !== 'send_file_upload_rejected') {
+          throw new Error('send_file_upload_unknown');
+        }
+      }
+      if (!rejection) {
+        return;
+      }
+      if (!created?.id || !created.revisionDate) {
+        throw new Error('send_file_upload_unknown');
+      }
+      // 确认并清理未被修改的预留记录后，再提示明确拒绝；否则提示用户先查看列表。
+      try {
+        const current = await api.get(created.id);
+        SendService.assertRevision(current, created.revisionDate);
+        if (current.key !== body.key) {
+          throw new Error('send_changed');
+        }
+        await api.remove(created.id);
+      } catch (_) {
+        throw new Error('send_file_upload_unknown');
+      }
+      throw new Error(rejection);
+    } finally {
+      await SendFileSource.removePrepared(prepared.path);
+    }
+  }
+
   /** 停用和启用保留其他字段与已有密码，不改写不支持的认证类型。 */
   static async setDisabled(id: string, disabled: boolean, expectedRevision: string | null): Promise<void> {
     const api = await SendApi.open();
@@ -152,13 +218,13 @@ export class SendService {
     SendService.assertRevision(item, expectedRevision);
     const key = SendService.editableKey(item);
     const body: SendWriteRequest = {
-      type: SendType.TEXT,
+      type: item.type ?? SendType.TEXT,
       authType: SendService.writeAuthType(api, SendService.hasPassword(item), false),
       emails: null,
       password: null,
       name: item.name ?? null,
       notes: item.notes ?? null,
-      text: item.text ?? { text: null, hidden: false },
+      text: item.type === SendType.TEXT ? item.text ?? { text: null, hidden: false } : null,
       file: null,
       key,
       maxAccessCount: item.maxAccessCount ?? null,
@@ -180,7 +246,7 @@ export class SendService {
   static async getShareLink(id: string): Promise<string> {
     const api = await SendApi.open();
     const item = await api.get(id);
-    if (item.type !== SendType.TEXT || !item.key || !item.accessId) {
+    if (!SendService.supportsContent(item) || !item.key || !item.accessId) {
       throw new Error('send_link_invalid');
     }
     const seed = await SendCodec.unwrapSeed(item.key, await SendService.userKey(api));
@@ -214,11 +280,16 @@ export class SendService {
     return wasProtected || setsPassword ? PASSWORD_AUTH : NO_AUTH;
   }
 
-  /** 仅编辑公开或密码保护的文本，不覆盖邮件认证或未知认证。 */
+  /** 仅编辑公开或密码保护的 Send，不覆盖邮件认证或未知认证。 */
   private static isEditable(item: SendJson): boolean {
     const hasEmails = Array.isArray(item.emails) ? item.emails.length > 0 : !!item.emails;
-    return item.type === SendType.TEXT && !!item.key && !hasEmails &&
+    return SendService.supportsContent(item) && !!item.key && !hasEmails &&
       (item.authType == null || item.authType === PASSWORD_AUTH || (item.authType === NO_AUTH && !item.password));
+  }
+
+  /** 文件条目必须有服务器附件标识与名称密文，缺少元数据时不显示为可用。 */
+  private static supportsContent(item: SendJson): boolean {
+    return item.type === SendType.TEXT || (item.type === SendType.FILE && !!item.file?.id && !!item.file.fileName);
   }
 
   private static editableKey(item: SendJson): string {
@@ -254,6 +325,8 @@ export class SendService {
       notes: '',
       hideEmail: item.hideEmail === true,
       hideText: item.type === SendType.TEXT && item.text?.hidden === true,
+      fileName: '',
+      fileSizeName: '',
       hasPassword: SendService.hasPassword(item),
       revisionDate: item.revisionDate ?? null,
       disabled: item.disabled === true,
@@ -264,7 +337,7 @@ export class SendService {
       editable: false,
       unreadable: true
     };
-    if (item.type !== SendType.TEXT || !item.key || !item.name) {
+    if (!SendService.supportsContent(item) || !item.key || !item.name) {
       return detail;
     }
     let seed: Uint8Array | undefined;
@@ -273,8 +346,14 @@ export class SendService {
       const key = await SendCodec.deriveKey(seed);
       const name = await CryptoUtil.decryptField(item.name, key);
       if (includeBody) {
+        // 任一字段无法校验时不开放编辑，避免保存时把已有备注当作空值覆盖。
         const notes = await CryptoUtil.decryptField(item.notes, key);
-        detail.text = await CryptoUtil.decryptField(item.text?.text, key);
+        if (item.type === SendType.FILE) {
+          detail.fileName = await CryptoUtil.decryptField(item.file?.fileName, key);
+          detail.fileSizeName = item.file?.sizeName ?? '';
+        } else {
+          detail.text = await CryptoUtil.decryptField(item.text?.text, key);
+        }
         detail.notes = notes;
       }
       detail.name = name;
@@ -305,8 +384,8 @@ export class SendService {
     if (count !== null && (!Number.isInteger(count) || count < 1 || count > MAX_ACCESS_COUNT)) {
       throw new Error('send_access_count_invalid');
     }
-    if (!draft.name.trim() || draft.name.length > MAX_FIELD_LENGTH || draft.text.length > MAX_FIELD_LENGTH ||
-      draft.notes.length > MAX_FIELD_LENGTH) {
+    if (!draft.name.trim() || draft.name.length > MAX_FIELD_LENGTH || draft.notes.length > MAX_FIELD_LENGTH ||
+      (draft.type === SendType.TEXT && draft.text.length > MAX_FIELD_LENGTH)) {
       throw new Error('send_limit');
     }
   }

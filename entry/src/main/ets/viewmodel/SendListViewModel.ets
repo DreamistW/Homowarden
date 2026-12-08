@@ -11,7 +11,7 @@ export enum SendListStatus {
 }
 
 /**
- * 文本 Send 列表读取与状态判定。
+ * 文本与文件 Send 的列表读取与状态判定。
  * 只保存摘要对象，不持有明文、链接或密钥；异常由调用方决定展示方式。
  */
 export class SendListViewModel {
