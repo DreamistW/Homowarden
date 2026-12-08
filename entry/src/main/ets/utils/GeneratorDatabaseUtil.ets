@@ -95,6 +95,7 @@ export class GeneratorDatabaseUtil {
     })
   }
 
+  /** 写入成功后通知已打开的历史页面重新查询。 */
   async insertData(table: string, data: relationalStore.ValuesBucket): Promise<number> {
     await GeneratorDatabaseUtil.initPromise;
     return new Promise((resolve, reject) => {
@@ -108,6 +109,8 @@ export class GeneratorDatabaseUtil {
           console.log(`Insert into ${table} successful, rowId = ${rowId}`);
           try {
             GeneratorDatabaseUtil.store?.commit();
+            AppStorage.setOrCreate<number>('generatorHistoryRevision',
+              (AppStorage.get<number>('generatorHistoryRevision') ?? 0) + 1);
             resolve(rowId);
           } catch (error) {
             reject(error);

@@ -19,6 +19,7 @@ export function GeneratorHistoryPageBuilder() {
 struct GeneratorHistory {
   @StorageLink('localeRevision') @Watch('handleLocaleRevision') localeRevision: number = 0;
   @StorageLink('activeSplitView') isSplitView: boolean = false;
+  @StorageProp('generatorHistoryRevision') @Watch('handleHistoryRevision') historyRevision: number = 0;
   pathInfos: NavPathStack = new NavPathStack();
   @State historyList: GeneratorHistoryItem[] = [];
   @State inSelectionMode: boolean = false;
@@ -27,6 +28,7 @@ struct GeneratorHistory {
   private refreshTimer: number = -1;
   private isPageActive: boolean = false;
   private appearanceGeneration: number = 0;
+  private historyLoadGeneration: number = 0;
 
   clearBtn: NavigationMenuItem = {
     value: $r('app.string.generator_history_clear'),
@@ -96,10 +98,20 @@ struct GeneratorHistory {
     this.historyList = [...this.historyList];
   }
 
-  // 从数据库加载历史记录（按时间倒序）
+  /** 分栏中历史页保持打开，记录入库后立即刷新列表。 */
+  private handleHistoryRevision(): void {
+    if (this.isPageActive) {
+      void this.loadHistory();
+    }
+  }
+
+  /** 按时间倒序加载历史，只采用当前页面最近一次查询的结果。 */
   async loadHistory(): Promise<boolean> {
+    const generation = ++this.historyLoadGeneration;
+    const appearance = this.appearanceGeneration;
     try {
       const results = await this.dbUtil.queryAllHistory();
+      if (generation !== this.historyLoadGeneration || appearance !== this.appearanceGeneration) { return true; }
       const items: GeneratorHistoryItem[] = [];
       for (let i = 0; i < results.length; i++) {
         const row = results[i];
@@ -114,6 +126,7 @@ struct GeneratorHistory {
       this.historyList = items;
       return true;
     } catch (err) {
+      if (generation !== this.historyLoadGeneration || appearance !== this.appearanceGeneration) { return true; }
       Logger.error(`Failed to load generator history: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_load_failed'));
       return false;
