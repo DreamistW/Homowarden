@@ -5,6 +5,7 @@ import { Logger } from '@nzy/logger';
 import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
+import { AppToast } from '../utils/AppToast';
 
 /** “全部”是界面筛选值，不与服务端 Send 类型重叠。 */
 const ALL_SEND_TYPES = -1;
@@ -18,6 +19,7 @@ export struct SendListPage {
   @Prop pullToRefreshEnabled: boolean = false;
   @Prop @Watch('handleActiveChanged') isActive: boolean = false;
   @Prop @Watch('handleRefreshRevisionChanged') refreshRevision: number = 0;
+  @Prop @Watch('requestManualRefresh') manualRefreshRevision: number = 0;
   // 锁定页可能覆盖而不销毁本页，必须响应会话代次并清空摘要。
   @StorageProp('vaultSessionRevision') @Watch('handleSessionRevisionChanged') vaultSessionRevision: number = 0;
   onOpen: (id: string) => void = () => {};
@@ -25,6 +27,8 @@ export struct SendListPage {
   @State selectedType: number = ALL_SEND_TYPES;
   @State searchText: string = '';
   @State isLoading: boolean = false;
+  // 下拉状态由 Refresh 组件随手势更新，自动加载不得触发 onRefreshing。
+  @State isPullRefreshing: boolean = false;
   @State hasLoadError: boolean = false;
   // 状态判定使用的时间快照，激活时刷新，避免过期条目一直显示有效。
   @State now: number = Date.now();
@@ -39,6 +43,7 @@ export struct SendListPage {
   private loadedRevision: number = -1;
   private loadedRefreshRevision: number = -1;
   private isMounted: boolean = false;
+  private manualRefreshPending: boolean = false;
 
   aboutToAppear(): void {
     this.isMounted = true;
@@ -51,11 +56,16 @@ export struct SendListPage {
     this.isMounted = false;
     this.loadGeneration++;
     this.isLoading = false;
+    this.isPullRefreshing = false;
+    this.manualRefreshPending = false;
   }
 
   private handleActiveChanged(): void {
     if (this.isActive) {
       void this.refreshIfNeeded();
+    } else {
+      this.isPullRefreshing = false;
+      this.manualRefreshPending = false;
     }
   }
 
@@ -64,6 +74,16 @@ export struct SendListPage {
     if (this.isActive) {
       void this.refreshIfNeeded();
     }
+  }
+
+  /** 按钮、下拉和重试共享手动刷新反馈；连续操作复用在途请求。 */
+  private requestManualRefresh(): void {
+    if (!this.isMounted || !this.isActive || !VaultViewModel.isSessionActive()) {
+      this.isPullRefreshing = false;
+      return;
+    }
+    this.manualRefreshPending = true;
+    void this.load();
   }
 
   /** 会话代次变化时立刻丢弃摘要，避免解锁前后残留旧账号数据。 */
@@ -77,6 +97,8 @@ export struct SendListPage {
     this.searchText = '';
     this.hasLoadError = false;
     this.isLoading = false;
+    this.isPullRefreshing = false;
+    this.manualRefreshPending = false;
     if (this.isActive && VaultViewModel.isSessionActive()) {
       void this.refreshIfNeeded();
     }
@@ -117,12 +139,20 @@ export struct SendListPage {
       this.loadedRevision = result ? sessionRevision : -1;
       this.loadedRefreshRevision = result ? refreshRevision : -1;
       this.now = Date.now();
+      if (this.manualRefreshPending) {
+        this.manualRefreshPending = false;
+        if (this.isActive) {
+          AppToast.show(this.getUIContext(), result ? $r('app.string.send_refresh_success') :
+            $r('app.string.send_refresh_failed'));
+        }
+      }
       if (!result) {
         Logger.info('Send list load failed');
       }
     } finally {
       if (generation === this.loadGeneration) {
         this.isLoading = false;
+        this.isPullRefreshing = false;
         // 请求期间外部修订号又推进时补跑一次，避免新修订被本次结果吞掉
         if (this.isMounted && this.isActive && this.refreshRevision !== refreshRevision &&
           VaultViewModel.isSessionActive()) {
@@ -215,7 +245,7 @@ export struct SendListPage {
           fontSize: 14,
           barBottomMargin: 0,
           onButtonClick: () => {
-            void this.load();
+            this.requestManualRefresh();
           }
         })
           .margin({ top: 16 })
@@ -310,9 +340,13 @@ export struct SendListPage {
   @Builder
   private listContent() {
     List() {
-      if (this.visibleItems.length === 0 && !this.isLoading) {
+      if (this.visibleItems.length === 0 && !this.isPullRefreshing) {
         ListItem() {
-          this.emptyContent()
+          if (this.isLoading) {
+            this.loadingContent()
+          } else {
+            this.emptyContent()
+          }
         }
         .height('100%')
       } else {
@@ -335,10 +369,10 @@ export struct SendListPage {
     Column() {
       this.filterBar()
       if (this.pullToRefreshEnabled) {
-        Refresh({ refreshing: this.isLoading }) {
+        Refresh({ refreshing: $$this.isPullRefreshing }) {
           this.listContent()
         }
-        .onRefreshing(() => { void this.load(); })
+        .onRefreshing(() => { this.requestManualRefresh(); })
         .width('100%')
         .layoutWeight(1)
       } else {

@@ -149,6 +149,8 @@
     {"name":"nav_send","value":"Send"},
     {"name":"send_create","value":"New Send"},
     {"name":"send_empty","value":"No Send items"},
+    {"name":"send_refresh_success","value":"Send list refreshed"},
+    {"name":"send_refresh_failed","value":"Could not refresh the Send list"},
     {"name":"send_no_matches","value":"No matching Sends"},
     {"name":"send_filter_type","value":"Send type"},
     {"name":"send_filter_all","value":"All"},

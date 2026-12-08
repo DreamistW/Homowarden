@@ -1449,6 +1449,8 @@
     {"name":"nav_send","value":"Send"},
     {"name":"send_create","value":"新建 Send"},
     {"name":"send_empty","value":"暂无 Send"},
+    {"name":"send_refresh_success","value":"Send 列表已刷新"},
+    {"name":"send_refresh_failed","value":"Send 列表刷新失败"},
     {"name":"send_no_matches","value":"没有匹配的 Send"},
     {"name":"send_filter_type","value":"Send 类型"},
     {"name":"send_filter_all","value":"全部"},

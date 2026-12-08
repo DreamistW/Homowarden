@@ -48,8 +48,9 @@ import { QuickEntryManager } from '../utils/QuickEntryManager';
 import { AutoLockUtil } from '../utils/AutoLockUtil';
 
 const COMPACT_TAB_CONTENT_INSET = 104;
-/** 为 Send 分栏列表底部的两个浮动按钮保留滚动空间。 */
-const SPLIT_SEND_CONTENT_INSET = 140;
+/** 分栏为新建按钮及底部边距预留 74 vp；PC 额外预留刷新按钮的 66 vp。 */
+const SPLIT_SEND_CONTENT_INSET = 74;
+const SEND_REFRESH_BUTTON_INSET = 66;
 
 @Builder
 export function VaultPageBuilder() {
@@ -930,6 +931,7 @@ export struct VaultPage {
   @State vaultActivationRevision: number = 0;
   @State vaultManualRefreshRevision: number = 0;
   @State sendRefreshRevision: number = 0;
+  @State sendManualRefreshRevision: number = 0;
   private isPc: boolean = FormFactorUtil.isPc();
   private tabsController: TabsController = new TabsController();
   private exitTime: number = 0;
@@ -1298,16 +1300,29 @@ export struct VaultPage {
     })
   }
 
-  /** 单栏和分栏使用相同的 Send 列表和刷新信号。 */
+  /** 单栏和分栏都按设备类型选择刷新方式，与密码库一致。 */
   @Builder
-  private sendContent(bottomContentInset: number, pullToRefreshEnabled: boolean) {
+  private sendContent(bottomContentInset: number) {
     SendListPage({
-      bottomContentInset: bottomContentInset,
-      pullToRefreshEnabled: pullToRefreshEnabled,
+      bottomContentInset: bottomContentInset + (this.isPc ? SEND_REFRESH_BUTTON_INSET : 0),
+      pullToRefreshEnabled: !this.isPc,
       isActive: this.selectedMainTab === MainTab.SEND,
       refreshRevision: this.sendRefreshRevision,
+      manualRefreshRevision: this.sendManualRefreshRevision,
       onOpen: (id: string) => this.openSendDetail(id)
     })
+  }
+
+  /** 两种布局共用 Send 浮动操作；只有 PC 显示刷新按钮。 */
+  @Builder
+  private sendActionButtons(right: number, bottom: number) {
+    Column() {
+      if (this.isPc) {
+        this.listRefreshButton(() => { this.sendManualRefreshRevision++; })
+      }
+      this.sendAddButton()
+    }
+    .margin({ right: right, bottom: bottom })
   }
 
   @Builder
@@ -1353,7 +1368,7 @@ export struct VaultPage {
           } else if (this.selectedMainTab === MainTab.GENERATOR) {
             GeneratorPage({ bottomContentInset: 0 })
           } else if (this.selectedMainTab === MainTab.SEND) {
-            this.sendContent(SPLIT_SEND_CONTENT_INSET, false)
+            this.sendContent(SPLIT_SEND_CONTENT_INSET)
           } else if (this.selectedMainTab === MainTab.SHARE) {
             Sure2SharePage()
           } else {
@@ -1379,11 +1394,7 @@ export struct VaultPage {
         }
         .margin({ right: 8, bottom: 8 })
       } else if (this.selectedMainTab === MainTab.SEND) {
-        Column() {
-          this.listRefreshButton(() => { this.sendRefreshRevision++; })
-          this.sendAddButton()
-        }
-        .margin({ right: 8, bottom: 8 })
+        this.sendActionButtons(8, 8)
       }
     }
     .width('100%')
@@ -1441,7 +1452,7 @@ export struct VaultPage {
         }
         .tabBar(this.tabBarStyle(MainTab.GENERATOR, 'main_tab_generator'))
         TabContent() {
-          this.sendContent(COMPACT_TAB_CONTENT_INSET + 56, true)
+          this.sendContent(COMPACT_TAB_CONTENT_INSET + 56)
         }
         .tabBar(this.tabBarStyle(MainTab.SEND, 'main_tab_send'))
         TabContent() {
@@ -1483,10 +1494,7 @@ export struct VaultPage {
         }
           .margin({ right: 16, bottom: 96 })
       } else if (this.selectedMainTab === MainTab.SEND) {
-        Column() {
-          this.sendAddButton()
-        }
-        .margin({ right: 16, bottom: 96 })
+        this.sendActionButtons(16, 96)
       }
     }
     .width('100%')
