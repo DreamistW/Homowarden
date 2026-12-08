@@ -65,6 +65,8 @@ async function resolveSelfHostedEndpoints(fallback: ResolvedServerEndpoints): Pr
     const client = createHttpClient(fallback.apiBaseUrl);
     const response: AxiosResponse<ServerConfigResponse> = await client.get('/config');
     const environment = response.data.environment;
+    const serverName = response.data.server?.name;
+    fallback.serverName = typeof serverName === 'string' ? serverName : null;
     if (!environment) {
       return fallback;
     }
@@ -75,6 +77,7 @@ async function resolveSelfHostedEndpoints(fallback: ResolvedServerEndpoints): Pr
     }
 
     return {
+      serverName: fallback.serverName,
       vaultBaseUrl: normalizeEnvironmentUrl(environment.vault, fallback.vaultBaseUrl, '', fallback.vaultBaseUrl),
       apiBaseUrl: normalizeEnvironmentUrl(environment.api, fallback.vaultBaseUrl, 'api', fallback.apiBaseUrl),
       identityBaseUrl: normalizeEnvironmentUrl(

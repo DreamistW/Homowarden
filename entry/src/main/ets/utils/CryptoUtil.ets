@@ -27,14 +27,14 @@ export class CryptoUtil {
   /**
    * PBKDF2密钥派生
    * @param password 明文密码
-   * @param salt 盐
+   * @param salt UTF-8 文本或协议提供的原始盐字节
    * @param iterations 迭代次数
    * @param keyLen 派生密钥长度（字节）
    * @returns Base64字符串
    */
-  static deriveKeyPBKDF2(password: string | Uint8Array, salt: string, iterations: number,
+  static deriveKeyPBKDF2(password: string | Uint8Array, salt: string | Uint8Array, iterations: number,
     keyLen: number = 32): Promise<string> {
-    const saltBuffer = new util.TextEncoder().encodeInto(salt);
+    const saltBuffer = typeof salt === 'string' ? new util.TextEncoder().encodeInto(salt) : salt;
     let spec: cryptoFramework.PBKDF2Spec = {
       algName: 'PBKDF2',
       password: password,
@@ -45,7 +45,11 @@ export class CryptoUtil {
     let kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
     let kdfPromise = kdf.generateSecret(spec);
     return kdfPromise.then((secret) => {
-      return new util.Base64Helper().encodeToStringSync(secret.data);
+      try {
+        return new util.Base64Helper().encodeToStringSync(secret.data);
+      } finally {
+        secret.data.fill(0);
+      }
     })
   }
 
@@ -320,15 +324,15 @@ export class CryptoUtil {
 
   /**
    * AES-256-CBC加密
-   * @param plainText 明文
+   * @param plainText UTF-8 文本或需要保持原样的明文字节
    * @param iv 初始化向量
    * @param key 对称密钥
    * @returns 加密后的base64字符串
    */
-  static async encryptAESCBC(plainText: string, iv: Uint8Array, key: Uint8Array): Promise<string> {
+  static async encryptAESCBC(plainText: string | Uint8Array, iv: Uint8Array, key: Uint8Array): Promise<string> {
     try {
       const cipherBlob: cryptoFramework.DataBlob =
-        { data: new util.TextEncoder().encodeInto(plainText) };
+        { data: typeof plainText === 'string' ? new util.TextEncoder().encodeInto(plainText) : plainText };
       let cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
       const symKey = await CryptoUtil.genSymKeyByData(key);
       const paramSpec: cryptoFramework.IvParamsSpec = {

@@ -83,11 +83,9 @@ export async function accessToken(request: AccessTokenRequest): Promise<AccessTo
     })
 }
 
-// 更新token接口
-export async function refreshToken(request: RefreshTokenRequest): Promise<RefreshTokenResponse> {
-  const endpoints = await getServerEndpoints();
-  const baseURL = endpoints.identityBaseUrl;
-  const client = createHttpClient(baseURL, { timeout: AUTH_TIMEOUT_MS });
+/** 刷新只发往调用方已按凭据归属核实的身份端点。 */
+export async function refreshToken(request: RefreshTokenRequest, identityBaseUrl: string): Promise<RefreshTokenResponse> {
+  const client = createHttpClient(identityBaseUrl, { timeout: AUTH_TIMEOUT_MS });
 
   let fields = [
     'grant_type',

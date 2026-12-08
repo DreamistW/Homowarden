@@ -36,6 +36,11 @@
       "buildFunction": "GeneratorHistoryPageBuilder"
     },
     {
+      "name": "SendDetailPage",
+      "pageSourceFile": "src/main/ets/pages/SendDetailPage.ets",
+      "buildFunction": "buildSendDetailPage"
+    },
+    {
       "name": "DetailPlaceholder",
       "pageSourceFile": "src/main/ets/component/DetailPlaceholder.ets",
       "buildFunction": "DetailPlaceholderBuilder"

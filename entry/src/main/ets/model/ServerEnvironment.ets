@@ -22,4 +22,6 @@ export interface ResolvedServerEndpoints {
   vaultBaseUrl: string;
   apiBaseUrl: string;
   identityBaseUrl: string;
+  /** 自托管服务器在 /config 中声明的软件名称。 */
+  serverName?: string | null;
 }

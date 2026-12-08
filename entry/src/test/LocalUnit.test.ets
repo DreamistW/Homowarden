@@ -42,5 +42,12 @@ export default function localUnitTest() {
       expect(sanitized.includes('derived-secret')).assertFalse();
       expect(sanitized.includes('session-secret')).assertFalse();
     });
+
+    it('redactsSendLinkFragments', 0, () => {
+      const cloud = 'https://send.bitwarden.com/#fixture-id/Pgui0FK85cNhBGWHAlBHBw';
+      const selfHosted = 'https://vault.example.com:8443/path/#/send/fixture-id/Pgui0FK85cNhBGWHAlBHBw';
+      expect(LogSanitizer.sanitize(`${cloud} ${selfHosted}`))
+        .assertEqual('[REDACTED_SEND_URI] [REDACTED_SEND_URI]');
+    });
   });
 }

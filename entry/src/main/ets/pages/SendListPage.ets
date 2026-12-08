@@ -1,0 +1,359 @@
+import { SendSummary, SendType } from '../model/SendModels';
+import { SendListStatus, SendListViewModel } from '../viewmodel/SendListViewModel';
+import { VaultViewModel } from '../viewmodel/VaultViewModel';
+import { Logger } from '@nzy/logger';
+import { AdaptiveTextButton } from '../component/AdaptiveButton';
+import { AppDropdown } from '../component/AppDropdown';
+import { AppDropdownOption } from '../model/AppUiModels';
+
+/** “全部”是界面筛选值，不与服务端 Send 类型重叠。 */
+const ALL_SEND_TYPES = -1;
+
+/**
+ * Send 列表页签，只按摘要中的类型和名称筛选；正文与分享链接一律留在详情页。
+ */
+@Component
+export struct SendListPage {
+  @Prop bottomContentInset: number = 0;
+  @Prop pullToRefreshEnabled: boolean = false;
+  @Prop @Watch('handleActiveChanged') isActive: boolean = false;
+  @Prop @Watch('handleRefreshRevisionChanged') refreshRevision: number = 0;
+  // 锁定页可能覆盖而不销毁本页，必须响应会话代次并清空摘要。
+  @StorageProp('vaultSessionRevision') @Watch('handleSessionRevisionChanged') vaultSessionRevision: number = 0;
+  onOpen: (id: string) => void = () => {};
+  @State visibleItems: SendSummary[] = [];
+  @State selectedType: number = ALL_SEND_TYPES;
+  @State searchText: string = '';
+  @State isLoading: boolean = false;
+  @State hasLoadError: boolean = false;
+  // 状态判定使用的时间快照，激活时刷新，避免过期条目一直显示有效。
+  @State now: number = Date.now();
+  private viewModel: SendListViewModel = new SendListViewModel();
+  private filterOptions: AppDropdownOption[] = [
+    AppDropdownOption.create($r('app.string.send_filter_all'), ALL_SEND_TYPES),
+    AppDropdownOption.create($r('app.string.send_field_text'), SendType.TEXT),
+    AppDropdownOption.create($r('app.string.send_filter_file'), SendType.FILE)
+  ];
+  private loadGeneration: number = 0;
+  private listRevision: number = 0;
+  private loadedRevision: number = -1;
+  private loadedRefreshRevision: number = -1;
+  private isMounted: boolean = false;
+
+  aboutToAppear(): void {
+    this.isMounted = true;
+    if (this.isActive) {
+      void this.refreshIfNeeded();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.isMounted = false;
+    this.loadGeneration++;
+    this.isLoading = false;
+  }
+
+  private handleActiveChanged(): void {
+    if (this.isActive) {
+      void this.refreshIfNeeded();
+    }
+  }
+
+  private handleRefreshRevisionChanged(): void {
+    // 详情保存/删除/停用后由外部修订号驱动刷新
+    if (this.isActive) {
+      void this.refreshIfNeeded();
+    }
+  }
+
+  /** 会话代次变化时立刻丢弃摘要，避免解锁前后残留旧账号数据。 */
+  private handleSessionRevisionChanged(): void {
+    this.loadGeneration++;
+    this.loadedRevision = -1;
+    this.loadedRefreshRevision = -1;
+    this.viewModel = new SendListViewModel();
+    this.visibleItems = [];
+    this.selectedType = ALL_SEND_TYPES;
+    this.searchText = '';
+    this.hasLoadError = false;
+    this.isLoading = false;
+    if (this.isActive && VaultViewModel.isSessionActive()) {
+      void this.refreshIfNeeded();
+    }
+  }
+
+  /** 首次挂载、激活或外部修订号变化时才真正请求，重复激活复用当前结果。 */
+  private async refreshIfNeeded(): Promise<void> {
+    if (!this.isMounted || !VaultViewModel.isSessionActive()) {
+      return;
+    }
+    if (this.loadedRevision === this.vaultSessionRevision &&
+      this.loadedRefreshRevision === this.refreshRevision && this.viewModel.isLoaded) {
+      // 仅刷新时间快照，让过期状态跟随当前时间变化
+      this.now = Date.now();
+      return;
+    }
+    await this.load();
+  }
+
+  /** 读取在线列表，完成后按当前筛选条件更新界面。 */
+  private async load(): Promise<void> {
+    if (this.isLoading || !this.isMounted || !this.isActive || !VaultViewModel.isSessionActive()) {
+      return;
+    }
+    const generation = ++this.loadGeneration;
+    const sessionRevision = this.vaultSessionRevision;
+    const refreshRevision = this.refreshRevision;
+    this.isLoading = true;
+    try {
+      const result = await this.viewModel.load();
+      if (generation !== this.loadGeneration || !this.isMounted ||
+        sessionRevision !== this.vaultSessionRevision || !VaultViewModel.isSessionActive()) {
+        return;
+      }
+      this.listRevision++;
+      this.applyFilter();
+      this.hasLoadError = !result;
+      this.loadedRevision = result ? sessionRevision : -1;
+      this.loadedRefreshRevision = result ? refreshRevision : -1;
+      this.now = Date.now();
+      if (!result) {
+        Logger.info('Send list load failed');
+      }
+    } finally {
+      if (generation === this.loadGeneration) {
+        this.isLoading = false;
+        // 请求期间外部修订号又推进时补跑一次，避免新修订被本次结果吞掉
+        if (this.isMounted && this.isActive && this.refreshRevision !== refreshRevision &&
+          VaultViewModel.isSessionActive()) {
+          void this.load();
+        }
+      }
+    }
+  }
+
+  /** 在本地匹配名称，保留服务层的名称排序及现有文件占位。 */
+  private applyFilter(): void {
+    const query = this.searchText.trim().toLowerCase();
+    this.visibleItems = this.viewModel.items.filter((item: SendSummary) =>
+      (this.selectedType === ALL_SEND_TYPES || item.type === this.selectedType) &&
+      (query.length === 0 || item.name.toLowerCase().includes(query)));
+  }
+
+  private statusText(item: SendSummary): ResourceStr {
+    switch (SendListViewModel.statusOf(item, this.now)) {
+      case SendListStatus.DISABLED:
+        return $r('app.string.send_status_disabled');
+      case SendListStatus.EXPIRED:
+        return $r('app.string.send_status_expired');
+      case SendListStatus.REACHED_LIMIT:
+        return $r('app.string.send_status_reached_limit');
+      case SendListStatus.UNREADABLE:
+        return $r('app.string.send_status_unreadable');
+      default: {
+        const maximum: number | null = item.maxAccessCount;
+        if (maximum === null) {
+          return $r('app.string.send_access_count_unlimited', item.accessCount);
+        }
+        return $r('app.string.send_access_count', item.accessCount, maximum);
+      }
+    }
+  }
+
+  /** 仅有效状态使用主题色，其余随系统浅/深配色弱化。 */
+  private statusColor(item: SendSummary): ResourceColor {
+    switch (SendListViewModel.statusOf(item, this.now)) {
+      case SendListStatus.ACTIVE:
+        return $r('app.color.send_status_active');
+      case SendListStatus.UNREADABLE:
+      case SendListStatus.REACHED_LIMIT:
+        return $r('sys.color.warning');
+      default:
+        return $r('app.color.send_text_secondary');
+    }
+  }
+
+  private displayName(item: SendSummary): ResourceStr {
+    return item.unreadable ? $r('app.string.send_status_unreadable_title') : item.name;
+  }
+
+  @Builder
+  loadingContent() {
+    Column() {
+      LoadingProgress()
+        .width(40)
+        .height(40)
+        .color($r('app.color.brand_accent_color'))
+      Text($r('app.string.common_loading'))
+        .fontSize(14)
+        .fontColor($r('app.color.send_text_secondary'))
+        .margin({ top: 8 })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  emptyContent() {
+    Column() {
+      Image($r('app.media.icon_nav_send'))
+        .width(72)
+        .height(72)
+        .fillColor($r('app.color.send_status_muted'))
+        .margin({ bottom: 16 })
+      Text(!this.hasLoadError && (this.selectedType !== ALL_SEND_TYPES || this.searchText.trim().length > 0) ?
+        $r('app.string.send_no_matches') : $r('app.string.send_empty'))
+        .fontSize(16)
+        .fontColor($r('app.color.send_text_secondary'))
+        .textAlign(TextAlign.Center)
+      if (this.hasLoadError) {
+        AdaptiveTextButton({
+          text: $r('app.string.common_retry'),
+          barWidth: 120,
+          barHeight: 40,
+          fontSize: 14,
+          barBottomMargin: 0,
+          onButtonClick: () => {
+            void this.load();
+          }
+        })
+          .margin({ top: 16 })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  sendRow(item: SendSummary) {
+    Column() {
+      Row({ space: 12 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.icon_cipher_note'))
+            .width(22)
+            .height(22)
+            .fillColor($r('app.color.send_text_secondary'))
+        }
+        .width(40)
+        .height(40)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.send_tile_background'))
+
+        Column({ space: 2 }) {
+          Text(this.displayName(item))
+            .fontSize(16)
+            .fontColor($r('app.color.send_text_primary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Text(this.statusText(item))
+            .fontSize(12)
+            .fontColor(this.statusColor(item))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Text('›')
+          .fontSize(20)
+          .fontColor($r('app.color.send_text_secondary'))
+          .accessibilityLevel('no')
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .padding({ top: 12, bottom: 12 })
+
+      Divider()
+        .color($r('app.color.send_divider'))
+        .strokeWidth(0.5)
+    }
+    .width('100%')
+    .accessibilityGroup(true)
+    .onClick(() => {
+      // 只传 ID；受保护或未知 Send 由详情页自行判定为不可编辑
+      this.onOpen(item.id);
+    })
+  }
+
+  /** 与密码库保持一致：左侧类型下拉，右侧名称搜索。 */
+  @Builder
+  private filterBar() {
+    Row({ space: 8 }) {
+      Column() {
+        AppDropdown({
+          options: this.filterOptions,
+          value: this.selectedType,
+          optionFontSize: 12,
+          accessibilityLabel: $r('app.string.send_filter_type'),
+          onChange: (value: number) => {
+            this.selectedType = value;
+            this.applyFilter();
+          }
+        })
+      }.width('36%')
+
+      Search({ value: this.searchText, placeholder: $r('app.string.send_search_placeholder') })
+        .onChange((value: string) => {
+          this.searchText = value;
+          this.applyFilter();
+        })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, bottom: 8 })
+  }
+
+  /** 空列表也保留滚动容器，使单栏下拉刷新始终可用。 */
+  @Builder
+  private listContent() {
+    List() {
+      if (this.visibleItems.length === 0 && !this.isLoading) {
+        ListItem() {
+          this.emptyContent()
+        }
+        .height('100%')
+      } else {
+        ForEach(this.visibleItems, (item: SendSummary) => {
+          ListItem() {
+            this.sendRow(item)
+          }
+          // 收到新摘要时重建同 ID 行，避免保留旧名称或状态。
+        }, (item: SendSummary) => `${item.id}:${this.listRevision}`)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16 })
+    .contentEndOffset(this.bottomContentInset)
+    .edgeEffect(EdgeEffect.None)
+  }
+
+  build() {
+    Column() {
+      this.filterBar()
+      if (this.pullToRefreshEnabled) {
+        Refresh({ refreshing: this.isLoading }) {
+          this.listContent()
+        }
+        .onRefreshing(() => { void this.load(); })
+        .width('100%')
+        .layoutWeight(1)
+      } else {
+        Column() {
+          if (this.isLoading) {
+            this.loadingContent()
+          } else {
+            this.listContent()
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+}

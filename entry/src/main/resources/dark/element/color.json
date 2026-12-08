@@ -63,6 +63,38 @@
     {
       "name": "main_nav_add_icon",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "send_text_primary",
+      "value": "#F5F5F5"
+    },
+    {
+      "name": "send_text_secondary",
+      "value": "#A9ADB7"
+    },
+    {
+      "name": "send_status_active",
+      "value": "#4CC38A"
+    },
+    {
+      "name": "send_status_muted",
+      "value": "#8A9099"
+    },
+    {
+      "name": "send_field_background",
+      "value": "#1F1F23"
+    },
+    {
+      "name": "send_card_background",
+      "value": "#1B1B1F"
+    },
+    {
+      "name": "send_tile_background",
+      "value": "#26262B"
+    },
+    {
+      "name": "send_divider",
+      "value": "#2C2C30"
     }
   ]
 }

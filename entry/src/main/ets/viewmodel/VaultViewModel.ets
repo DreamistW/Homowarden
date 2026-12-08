@@ -193,6 +193,7 @@ export class VaultViewModel {
     VaultViewModel.sessionActive = false;
     VaultViewModel.syncBlocked = true;
     VaultViewModel.syncGeneration++;
+    VaultViewModel.publishSessionRevision();
     if (VaultViewModel.folderMutation) {
       try { await VaultViewModel.folderMutation; } catch (_) { /* 失效会话不再写入本地。 */ }
     }
@@ -212,12 +213,19 @@ export class VaultViewModel {
     VaultViewModel.syncBlocked = false;
     VaultViewModel.syncGeneration++;
     AutoLockUtil.recordActivity();
+    VaultViewModel.publishSessionRevision();
   }
 
   static lockSession(): void {
     VaultViewModel.sessionRevision++;
     VaultViewModel.sessionActive = false;
     VaultViewModel.syncGeneration++;
+    VaultViewModel.publishSessionRevision();
+  }
+
+  /** 锁定页可能覆盖而不销毁详情页，通知保留在导航栈中的页面清理敏感状态。 */
+  private static publishSessionRevision(): void {
+    AppStorage.setOrCreate('vaultSessionRevision', VaultViewModel.sessionRevision);
   }
 
   static getSessionRevision(): number {

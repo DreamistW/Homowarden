@@ -12,6 +12,11 @@ export class LogSanitizer {
 
     // 先处理带语义的敏感值，避免后续通用 URL/长字符串规则只遮盖其中一部分。
     sanitized = sanitized.replace(/otpauth:\/\/[^\s"']+/gi, '[REDACTED_OTP_URI]');
+    // Send 链接的 fragment 包含短密钥，单独隐藏主机名不能保护它。
+    sanitized = sanitized.replace(/https:\/\/send\.bitwarden\.com\/#(?:\/)?[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/gi,
+      '[REDACTED_SEND_URI]');
+    sanitized = sanitized.replace(/https?:\/\/[^\s"'<>?#]+\/#\/send\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/gi,
+      '[REDACTED_SEND_URI]');
     sanitized = sanitized.replace(/Bearer\s+[^\s,"'}]+/gi, 'Bearer [REDACTED]');
     sanitized = sanitized.replace(
       /"(password|masterPasswordHash|username|email|deviceIdentifier|deviceName|access_token|refresh_token|token|twoFactorToken|newDeviceOtp|ssoEmail2faSessionToken|secret|key|privateKey|wrappedPrivateKey|MasterKeyEncryptedUserKey|salt|authorization|cookie)"\s*:\s*"[^"]*"/gi,

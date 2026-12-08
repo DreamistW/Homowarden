@@ -1,6 +1,7 @@
 import { CredentialStore } from './CredentialStore';
 import { ACCESS_TOKEN_KEY, GrantType, Header_Client_Name, REFRESH_TOKEN_KEY, TOKEN_EXPIRE_TIME_KEY } from './Constants';
 import { refreshToken } from '../network/AuthApi';
+import { getServerEndpoints } from '../network/ServerEndpointResolver';
 import { CredentialSnapshot } from './CredentialDatabase';
 import { LoginRequestError, LoginOperationError } from '../model/LoginError';
 
@@ -38,11 +39,17 @@ export class SessionTokenUtil {
     if (!refresh) {
       throw new Error('Login required: missing refresh token');
     }
+    const endpoints = await getServerEndpoints();
+    // 端点解析可能等待自建配置；发出旧刷新令牌前重新核对归属。
+    const beforeRequest = CredentialStore.sessionSync();
+    if (beforeRequest.owner !== snapshot.owner || beforeRequest.revision !== snapshot.revision) {
+      throw new Error('Credential session changed');
+    }
     const response = await refreshToken({
       grant_type: GrantType.REFRESH,
       client_id: Header_Client_Name,
       refresh_token: refresh
-    }).catch((error: LoginRequestError) => {
+    }, endpoints.identityBaseUrl).catch((error: LoginRequestError) => {
       if (error.response?.status === 401 || error.response?.data?.error === 'invalid_grant') {
         throw new LoginOperationError('auth_session_expired', error);
       }

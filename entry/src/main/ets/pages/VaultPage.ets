@@ -27,6 +27,8 @@ import { TotpListPage } from './TotpListPage';
 import { Sure2SharePage } from './Sure2Share';
 import { SettingsPage } from './SettingsPage';
 import { GeneratorPage } from './GeneratorPage';
+import { SendListPage } from './SendListPage';
+import { SendDetailParams } from './SendDetailPage';
 import { AppText, AppTextKey } from '../localization/AppText';
 import { AppTextResolver } from '../localization/AppTextResolver';
 import { AdaptiveIconButton } from '../component/AdaptiveButton';
@@ -46,6 +48,8 @@ import { QuickEntryManager } from '../utils/QuickEntryManager';
 import { AutoLockUtil } from '../utils/AutoLockUtil';
 
 const COMPACT_TAB_CONTENT_INSET = 104;
+/** 为 Send 分栏列表底部的两个浮动按钮保留滚动空间。 */
+const SPLIT_SEND_CONTENT_INSET = 140;
 
 @Builder
 export function VaultPageBuilder() {
@@ -912,7 +916,7 @@ struct VaultContent {
   }
 }
 
-/** 承载密码库、TOTP、分享与设置页签的主页面 */
+/** 承载密码库、Send 与各工具页签的主页面。 */
 @Component
 export struct VaultPage {
   @StorageLink('localeRevision') localeRevision: number = 0;
@@ -925,6 +929,7 @@ export struct VaultPage {
   @State vaultDataRevision: number = 0;
   @State vaultActivationRevision: number = 0;
   @State vaultManualRefreshRevision: number = 0;
+  @State sendRefreshRevision: number = 0;
   private isPc: boolean = FormFactorUtil.isPc();
   private tabsController: TabsController = new TabsController();
   private exitTime: number = 0;
@@ -949,23 +954,19 @@ export struct VaultPage {
     customStyle: false
   });
   private closeDetailHandler: () => void = (): void => {
-    this.applyPendingSplitViewChange();
     if (this.activeSplitView) {
       this.showDetailPlaceholder();
-      return;
+    } else {
+      this.pathInfos.pop();
     }
-    this.pathInfos.pop();
+    this.applyPendingSplitViewChange();
   };
   private readonly quickEntryHandler = (): void => {
     if (!CredentialStore.isLoggedInSync()) {
       return;
     }
     if (!VaultViewModel.isSessionActive() || AutoLockUtil.hasTimedOut()) {
-      VaultViewModel.lockSession();
-      const names = this.pathInfos.getAllPathName();
-      if (names[names.length - 1] !== EntryRouter.UnlockPage) {
-        this.pathInfos.pushPath({ name: EntryRouter.UnlockPage });
-      }
+      this.coverWithUnlockPage();
       return;
     }
     DetailLeaveGuard.requestLeave(() => {
@@ -1014,13 +1015,15 @@ export struct VaultPage {
       this.openDetail(EntryRouter.GeneratorHistoryPage);
     }
   };
-
   private getTitle(): ResourceStr {
     if (this.selectedMainTab === MainTab.TOTP) {
       return $r('app.string.nav_totp');
     }
     if (this.selectedMainTab === MainTab.GENERATOR) {
       return $r('app.string.generator_title');
+    }
+    if (this.selectedMainTab === MainTab.SEND) {
+      return $r('app.string.nav_send');
     }
     if (this.selectedMainTab === MainTab.SHARE) {
       return $r('app.string.nav_share');
@@ -1051,19 +1054,7 @@ export struct VaultPage {
   }
 
   private getTabByIndex(index: number): MainTab {
-    if (index === MainTab.TOTP) {
-      return MainTab.TOTP;
-    }
-    if (index === MainTab.GENERATOR) {
-      return MainTab.GENERATOR;
-    }
-    if (index === MainTab.SHARE) {
-      return MainTab.SHARE;
-    }
-    if (index === MainTab.SETTINGS) {
-      return MainTab.SETTINGS;
-    }
-    return MainTab.VAULT;
+    return mainNavigationItems()[index]?.tab ?? MainTab.VAULT;
   }
 
   private getTitleMenu(): NavigationMenuItem[] {
@@ -1106,6 +1097,23 @@ export struct VaultPage {
     this.openDetail(EntryRouter.CipherDetailPage, params);
   }
 
+  /** 仅将记录 ID 放进详情路由；保存或删除后通知当前列表重新加载。 */
+  private openSendDetail(id: string): void {
+    if (!VaultViewModel.isSessionActive() || AutoLockUtil.hasTimedOut()) {
+      this.coverWithUnlockPage();
+      return;
+    }
+    const revision = VaultViewModel.getSessionRevision();
+    const params: SendDetailParams = {
+      id,
+      onChanged: () => { this.sendRefreshRevision++; },
+      onLayoutReady: () => { this.handleSplitViewChange(); }
+    };
+    // 分栏的离开确认可能晚于会话锁定或账号切换，过期的导航请求不能再打开详情。
+    this.openDetail(EntryRouter.SendDetailPage, params, () =>
+      revision === VaultViewModel.getSessionRevision() && VaultViewModel.isSessionActive() && !AutoLockUtil.hasTimedOut());
+  }
+
   /** 删除当前分栏展示的条目后收起旧详情，保留其他条目的查看或编辑状态。 */
   private handleCipherDeleted(cipherId: string): void {
     const stack = this.activeSplitView ? this.detailStack : this.pathInfos;
@@ -1119,12 +1127,15 @@ export struct VaultPage {
     }
   }
 
-  private openDetail(name: string, param?: Object): void {
+  private openDetail(name: string, param?: Object, canOpen?: () => boolean): void {
     if (!this.activeSplitView) {
       DetailRouter.openDetail(this.pathInfos, this.detailStack, false, name, param);
       return;
     }
     DetailLeaveGuard.requestLeave(() => {
+      if (canOpen && !canOpen()) {
+        return;
+      }
       this.applyPendingSplitViewChange();
       DetailRouter.openDetail(this.pathInfos, this.detailStack, this.activeSplitView, name, param);
     });
@@ -1138,11 +1149,9 @@ export struct VaultPage {
     if (this.isSplitView === this.activeSplitView) {
       return;
     }
-    // 旋转是系统事件，无法“取消”，不应走“放弃改动”二次确认——否则取消后布局会卡在
-    // 与朝向不符的模式（竖屏卡分栏 / 横屏卡单栏）。按设计 §8.6 直接迁移详情即可
+    // 尺寸变化不弹出离开确认；不能安全迁移时，等详情页处理完当前操作再切换。
     // 注意：断点变化源自 Index.onAreaChange（处于渲染流水线中），同步改 @State 会被
     // 判为 "changed during render" 而丢弃，故延迟到当前帧结束后执行
-    // 未保存的编辑在跨栈迁移时会按原始数据重建而不保留（与“确认放弃”结果一致）
     setTimeout(() => {
       this.applySplitViewChange();
     }, 0);
@@ -1153,6 +1162,11 @@ export struct VaultPage {
     // handleSplitViewChange 入队的延迟调用在"模式已一致"时才触发。若不拦截，LG 分支
     // 会把当前显示的详情 replace 成占位页，导致用户正在看的详情凭空消失
     if (this.isSplitView === this.activeSplitView) {
+      return;
+    }
+    const sourceStack = this.activeSplitView ? this.detailStack : this.pathInfos;
+    if (this.getTopDetailPath(sourceStack)?.name === EntryRouter.SendDetailPage &&
+      DetailLeaveGuard.shouldDeferLayout()) {
       return;
     }
     if (this.isSplitView) {
@@ -1197,12 +1211,23 @@ export struct VaultPage {
 
   private isDetailPath(name: string): boolean {
     return name === EntryRouter.CipherDetailPage || name === EntryRouter.AddCipherPage ||
-      name === EntryRouter.ShareHistoryPage || name === EntryRouter.GeneratorHistoryPage;
+      name === EntryRouter.ShareHistoryPage || name === EntryRouter.GeneratorHistoryPage ||
+      name === EntryRouter.SendDetailPage;
   }
 
   private lockVault(): void {
     VaultViewModel.lockSession();
     this.pathInfos.replacePath({ name: EntryRouter.UnlockPage });
+  }
+
+  /** 自动锁定覆盖当前导航栈，解锁后保留用户的页签和分栏位置。 */
+  private coverWithUnlockPage(): void {
+    const names = this.pathInfos.getAllPathName();
+    const top = names[names.length - 1];
+    if (top !== EntryRouter.UnlockPage && top !== EntryRouter.LoginPage && CredentialStore.isLoggedInSync()) {
+      VaultViewModel.lockSession();
+      this.pathInfos.pushPath({ name: EntryRouter.UnlockPage });
+    }
   }
 
   private logout(): void {
@@ -1233,8 +1258,9 @@ export struct VaultPage {
     })
   }
 
+  /** 密码库和 Send 共用浮动刷新按钮。 */
   @Builder
-  private vaultRefreshButton() {
+  private listRefreshButton(onRefresh: () => void) {
     AdaptiveIconButton({
       icon: $r('app.media.icon_restore'),
       accessibilityLabel: $r('app.string.common_refresh'),
@@ -1242,7 +1268,7 @@ export struct VaultPage {
       iconHeight: 25,
       contentPadding: 8,
       barBottomMargin: 0,
-      onButtonClick: () => this.refreshVault()
+      onButtonClick: onRefresh
     })
   }
 
@@ -1257,6 +1283,30 @@ export struct VaultPage {
       barBottomMargin: 0,
       buttonBackgroundColor: $r('app.color.brand_accent_color'),
       onButtonClick: () => this.addCipher()
+    })
+  }
+
+  /** Send 与密码库共用浮动操作按钮样式。 */
+  @Builder
+  private sendAddButton() {
+    AdaptiveIconButton({
+      accessibilityLabel: $r('app.string.send_create'),
+      iconWidth: 25,
+      iconHeight: 25,
+      barBottomMargin: 0,
+      onButtonClick: () => this.openSendDetail('')
+    })
+  }
+
+  /** 单栏和分栏使用相同的 Send 列表和刷新信号。 */
+  @Builder
+  private sendContent(bottomContentInset: number, pullToRefreshEnabled: boolean) {
+    SendListPage({
+      bottomContentInset: bottomContentInset,
+      pullToRefreshEnabled: pullToRefreshEnabled,
+      isActive: this.selectedMainTab === MainTab.SEND,
+      refreshRevision: this.sendRefreshRevision,
+      onOpen: (id: string) => this.openSendDetail(id)
     })
   }
 
@@ -1302,6 +1352,8 @@ export struct VaultPage {
             this.totpContent(0)
           } else if (this.selectedMainTab === MainTab.GENERATOR) {
             GeneratorPage({ bottomContentInset: 0 })
+          } else if (this.selectedMainTab === MainTab.SEND) {
+            this.sendContent(SPLIT_SEND_CONTENT_INSET, false)
           } else if (this.selectedMainTab === MainTab.SHARE) {
             Sure2SharePage()
           } else {
@@ -1321,9 +1373,15 @@ export struct VaultPage {
       if (this.selectedMainTab === MainTab.VAULT && this.sharedSymmetricKey.length > 0) {
         Column() {
           if (this.isPc) {
-            this.vaultRefreshButton()
+            this.listRefreshButton(() => this.refreshVault())
           }
           this.vaultAddButton()
+        }
+        .margin({ right: 8, bottom: 8 })
+      } else if (this.selectedMainTab === MainTab.SEND) {
+        Column() {
+          this.listRefreshButton(() => { this.sendRefreshRevision++; })
+          this.sendAddButton()
         }
         .margin({ right: 8, bottom: 8 })
       }
@@ -1383,6 +1441,10 @@ export struct VaultPage {
         }
         .tabBar(this.tabBarStyle(MainTab.GENERATOR, 'main_tab_generator'))
         TabContent() {
+          this.sendContent(COMPACT_TAB_CONTENT_INSET + 56, true)
+        }
+        .tabBar(this.tabBarStyle(MainTab.SEND, 'main_tab_send'))
+        TabContent() {
           Sure2SharePage({ bottomContentInset: COMPACT_TAB_CONTENT_INSET })
         }
         .tabBar(this.tabBarStyle(MainTab.SHARE, 'main_tab_share'))
@@ -1415,11 +1477,16 @@ export struct VaultPage {
       if (this.selectedMainTab === MainTab.VAULT && this.sharedSymmetricKey.length > 0) {
         Column() {
           if (this.isPc) {
-            this.vaultRefreshButton()
+            this.listRefreshButton(() => this.refreshVault())
           }
           this.vaultAddButton()
         }
           .margin({ right: 16, bottom: 96 })
+      } else if (this.selectedMainTab === MainTab.SEND) {
+        Column() {
+          this.sendAddButton()
+        }
+        .margin({ right: 16, bottom: 96 })
       }
     }
     .width('100%')
