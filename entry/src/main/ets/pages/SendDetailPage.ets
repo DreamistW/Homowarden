@@ -1,6 +1,6 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { AppToast } from '../utils/AppToast';
-import { common, Want, wantConstant } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { Logger } from '@nzy/logger';
 import { AdaptiveIconButton, AdaptiveTextButton } from '../component/AdaptiveButton';
@@ -829,15 +829,19 @@ export struct SendDetailPage {
     if (!context) {
       throw new Error('send_share_context_missing');
     }
+    const shareParams: Record<string, Object> = {};
+    shareParams['ohos.extra.param.key.shareUrl'] = link;
     const shareWant: Want = {
-      action: wantConstant.Action.ACTION_SEND_DATA,
+      action: 'ohos.want.action.sendData',
       uri: link,
       type: 'text/uri-list',
-      parameters: { 'ohos.extra.param.key.shareUrl': link }
+      parameters: shareParams
     };
+    const chooserParams: Record<string, Object> = {};
+    chooserParams['ability.want.params.INTENT'] = shareWant;
     const chooser: Want = {
-      action: wantConstant.Action.ACTION_SELECT,
-      parameters: { [wantConstant.Params.INTENT_PARAMS_INTENT]: shareWant }
+      action: 'ohos.want.action.select',
+      parameters: chooserParams
     };
     await context.startAbility(chooser);
   }
