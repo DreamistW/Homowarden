@@ -25,16 +25,22 @@ interface ShortLinkResponse {
 /** 抖音分享外壳上的设备、传播路径和归因字段。 */
 const DOUYIN_TRACKING = /^(activity_info|did|enter_from|from_aid|from_ssr|iid|mid|share_track_info|share_version|social_share_user_id|timestamp|ts|tt_from|u_code|ug_share_id|video_share_track_ver|with_sec_did)$/i;
 
+/** 淘宝和天猫共用的分享者、分享来源及归因参数。 */
+const TAOBAO_TRACKING = /^(spm|scm|ut_sk|sp_tk|short_name|share_crt_v|shareurl|un_site|sourceType|suid|shareUniqueId|un|wxsign|tbSocialPopKey|shareTrack|cpp|bxsign)$/i;
+
+/** 淘宝和闲鱼共用返回商品或个人页地址的短链入口。 */
+const TB_SHORT_HOSTS = new Set<string>(['m.tb.cn', 'e.tb.cn', 'tb.cn']);
+
 /** 只有已知短链或中转入口需要联网。 */
 const SHORT_HOSTS = new Set<string>([
-  'm.tb.cn', 'tb.cn', 's.click.taobao.com', 'b23.tv', 'bili2233.cn', 'v.douyin.com',
+  's.click.taobao.com', 'b23.tv', 'bili2233.cn', 'v.douyin.com',
   'v.kuaishou.com', 'xhslink.com', 'www.xhslink.com', 't.cn', 'u.jd.com', '3.cn', 'p.pinduoduo.com'
 ]);
 
 /** 只有已知平台才应用追踪字段清理；未知域名保留原查询参数。 */
 const PLATFORM_TRACKING: Map<string, RegExp> = new Map<string, RegExp>([
-  ['taobao.com', /^(spm|scm|ut_sk|sp_tk|short_name|share_crt_v|shareurl|un_site)$/i],
-  ['tmall.com', /^(spm|scm|ut_sk|sp_tk|short_name|share_crt_v|shareurl|un_site)$/i],
+  ['taobao.com', TAOBAO_TRACKING],
+  ['tmall.com', TAOBAO_TRACKING],
   ['goofish.com', /^(spm|ut_sk|sp_tk|short_name)$/i],
   ['bilibili.com', /^(-arouter|buvid|from_spmid|is_story_h5|mid|plat_id|share_from|share_medium|share_plat|share_session_id|share_source|share_tag|spmid|spm_id_from|timestamp|unique_k|up_id|vd_source)$/i],
   ['douyin.com', DOUYIN_TRACKING],
@@ -109,30 +115,45 @@ export function getGoofishAppLink(link: string): string {
   return userId ? `fleamarket://personalPage?userid=${userId}` : '';
 }
 
-/** 仅统一已确认等价的内容页路径，不丢弃分集、规格等业务参数。 */
+/** 仅统一已确认等价的内容页路径。 */
 function getCanonicalPath(link: url.URL, platform: string): string {
   if (platform === 'bilibili.com' && /^\/video\/(?:BV[\da-z]+|av\d+)\/?$/i.test(link.pathname)) {
     return 'https://www.bilibili.com' + link.pathname.replace(/\/$/, '');
   }
-  const douyin = platform === 'iesdouyin.com' || platform === 'douyin.com' ?
-    /^\/share\/(video|slides|note)\/(\d+)\/?$/.exec(link.pathname) : null;
-  if (douyin) {
-    return `https://www.douyin.com/${douyin[1] === 'video' ? 'video' : 'note'}/${douyin[2]}`;
-  }
-  const sku = platform === 'jd.com' && link.hostname === 'item.m.jd.com' ?
-    /^\/product\/(\d+)\.html$/.exec(link.pathname)?.[1] : undefined;
-  if (sku) {
-    return `https://item.jd.com/${sku}.html`;
-  }
   return link.origin + link.pathname;
 }
 
-/** 只删除已知归因参数，原样保留其他参数、编码、顺序和锚点。 */
+/** 对已确认的内容页保留定位及访问所需信息，其余页面按平台规则删除归因参数。 */
 function cleanContentUrl(link: url.URL): string {
   const platform = getPlatform(link.hostname);
   const tracking = PLATFORM_TRACKING.get(platform);
   if (!tracking) {
     return link.href;
+  }
+  const douyinPost = platform === 'iesdouyin.com' || platform === 'douyin.com' ?
+    /^\/(?:share\/)?(video|slides|note)\/(\d+)\/?$/.exec(link.pathname) : null;
+  if (douyinPost) {
+    // 抖音作品可由路径中的 ID 打开，不携带分享参数或锚点。
+    return `https://www.douyin.com/${douyinPost[1] === 'video' ? 'video' : 'note'}/${douyinPost[2]}`;
+  }
+  if (link.hostname === 'item.jd.com' || link.hostname === 'item.m.jd.com') {
+    const productPath = link.hostname === 'item.jd.com' ? /^\/(\d+)\.html$/ : /^\/product\/(\d+)\.html$/;
+    const productId = productPath.exec(link.pathname)?.[1];
+    if (productId) {
+      // 桌面与移动商品页的路径已经包含完整 ID，无需保留查询参数或锚点。
+      return `https://item.jd.com/${productId}.html`;
+    }
+  }
+  if ((platform === 'taobao.com' || platform === 'tmall.com') && link.pathname.endsWith('/item.htm')) {
+    const itemId = link.params.get('id') ||
+      /[?&](?:itemId|itemIds|shareDetailItemId)=(\d+)(?:&|$)/i.exec(link.search)?.[1];
+    // 没有商品 ID 就无法生成可用的直链，不输出空的商品页地址。
+    return itemId ? `${link.origin}${link.pathname}?id=${encodeURIComponent(itemId)}` : '';
+  }
+  if (platform === 'xiaohongshu.com' && /^\/(?:explore|discovery\/item|user\/profile)\/[0-9a-f]{24}\/?$/i.test(link.pathname)) {
+    // 部分笔记需要访问签名和来源才能打开，保留两者的原始编码，丢弃其余分享参数。
+    const accessParams = link.search.slice(1).split('&').filter((param: string) => /^(xsec_token|xsec_source)=/.test(param));
+    return link.origin + link.pathname + (accessParams.length > 0 ? '?' + accessParams.join('&') : '');
   }
   if (platform === 'goofish.com') {
     const userId = getGoofishProfileUserId(link);
@@ -149,19 +170,14 @@ function cleanContentUrl(link: url.URL): string {
   if (platform === 'youtu.be' && /^\/[A-Za-z0-9_-]{11}\/?$/.test(link.pathname)) {
     path = 'https://www.youtube.com/watch';
     query.unshift('v=' + link.pathname.slice(1, 12));
-  } else if ((platform === 'taobao.com' || platform === 'tmall.com') && link.pathname.endsWith('/item.htm') &&
-    !link.params.get('id')) {
-    const itemId = /[?&](itemId|itemIds|shareDetailItemId)=(\d+)(?:&|$)/i.exec(link.search)?.[2];
-    if (itemId) {
-      query.unshift('id=' + itemId);
-    }
   }
   return path + (query.length > 0 ? '?' + query.join('&') : '') + link.hash;
 }
 
 /** 只访问已知中转域名。快手和拼多多另有与详情页共用域名的短链路径。 */
 function isShortLink(link: url.URL): boolean {
-  return SHORT_HOSTS.has(link.hostname) || (getPlatform(link.hostname) === 'kuaishou.com' && link.pathname.startsWith('/f/')) ||
+  return TB_SHORT_HOSTS.has(link.hostname) || SHORT_HOSTS.has(link.hostname) ||
+    (getPlatform(link.hostname) === 'kuaishou.com' && link.pathname.startsWith('/f/')) ||
     (getPlatform(link.hostname) === 'yangkeduo.com' && link.pathname.startsWith('/s/'));
 }
 
@@ -182,7 +198,7 @@ function isContentDestination(link: url.URL): boolean {
 
 /** 仅从已知中转模板读取跳转地址，不执行网页脚本。 */
 function getLandingPageTarget(link: url.URL, body: string): string {
-  if (link.hostname === 'm.tb.cn' || link.hostname === 'tb.cn') {
+  if (TB_SHORT_HOSTS.has(link.hostname)) {
     if (/\bvar\s+status\s*=\s*['"]false['"]/i.test(body)) {
       return '';
     }
@@ -272,7 +288,7 @@ async function resolveShortLink(original: url.URL): Promise<string> {
   return '';
 }
 
-/** 直接清洗内容链接；不透明中转未解出内容时保留原分享地址。 */
+/** 直接清洗内容链接；已知短链未解析到内容页时返回空串，避免把原短链作为清洗结果。 */
 export async function getFullLink(link: string): Promise<string> {
   const parsed = parseWebUrl(link);
   if (!parsed) {
@@ -282,7 +298,7 @@ export async function getFullLink(link: string): Promise<string> {
     return link;
   }
   if (isShortLink(parsed)) {
-    return (await resolveShortLink(parsed)) || link;
+    return resolveShortLink(parsed);
   }
   return getPlatform(parsed.hostname) ? cleanContentUrl(parsed) : link;
 }

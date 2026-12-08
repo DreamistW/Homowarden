@@ -24,6 +24,8 @@ export struct Sure2SharePage {
   async convertLink() {
     const revision = ++this.conversionRevision;
     const inputText = this.inputText;
+    // 新一轮转换失败时，不让上一条结果继续以本次结果供复制或分享。
+    this.outputText = '';
     let converted = false;
     try {
       const shareLink = await getShareLink(inputText);
@@ -58,7 +60,7 @@ export struct Sure2SharePage {
       await dbUtil.insertData('history', item);
       // 分栏的历史页不会因保存而重新打开；写入成功后通知已挂载的列表。
       AppStorage.setOrCreate<number>('shareHistoryRevision', (AppStorage.get<number>('shareHistoryRevision') ?? 0) + 1);
-      // 已是直链或无法展开的中转链接仍可使用，不提示链接已转换。
+      // 已经干净的直链可以继续使用，无需提示已转换。
       if (revision === this.conversionRevision && fullLink !== shareLink) {
         AppToast.show(this.getUIContext(), $r('app.string.share_convert_success'));
       }

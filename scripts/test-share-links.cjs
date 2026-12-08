@@ -29,22 +29,33 @@ const cases = [
     'https://www.zhihu.com/question/30522776/answer/3635628731'],
   ['Xiaohongshu note', 'http://xhslink.com/o/demo',
     'https://www.xiaohongshu.com/discovery/item/6b0407d1000000002a02aea3?xsec_token=demo%3D&xsec_source=app_share', [
-      moved('https://xhslink.com/o/demo', 'https://www.xiaohongshu.com/discovery/item/6b0407d1000000002a02aea3?xsec_token=demo%3D&shareRedId=tracker&xsec_source=app_share')
+      moved('https://xhslink.com/o/demo', 'https://www.xiaohongshu.com/discovery/item/6b0407d1000000002a02aea3?ignoreEngage=true&xsec_token=demo%3D&shareRedId=tracker&xsec_source=app_share&type=normal&track_code=demo&share_channel=copy_link#detail')
     ]],
+  ['Xiaohongshu note without access parameters', 'https://www.xiaohongshu.com/explore/6b0407d1000000002a02aea3?unknown=demo#detail',
+    'https://www.xiaohongshu.com/explore/6b0407d1000000002a02aea3'],
   ['Xiaohongshu profile', 'https://xhslink.com/m/demo',
     'https://www.xiaohongshu.com/user/profile/5c6e04f4000000001102ac6b?xsec_token=demo', [
-      moved('https://xhslink.com/m/demo', 'https://www.xiaohongshu.com/user/profile/5c6e04f4000000001102ac6b?xsec_token=demo&share_id=tracker')
+      moved('https://xhslink.com/m/demo', 'https://www.xiaohongshu.com/user/profile/5c6e04f4000000001102ac6b?xsec_token=demo&share_id=tracker&share_channel=copy_link')
     ]],
+  ['Xiaohongshu search page', 'https://www.xiaohongshu.com/search_result?keyword=example&xhsshare=tracker',
+    'https://www.xiaohongshu.com/search_result?keyword=example'],
   ['Bilibili short link', 'https://b23.tv/demo', 'https://www.bilibili.com/video/BV14W4P64Eo3?p=2&t=30', [
     moved('https://b23.tv/demo', 'https://m.bilibili.com/video/BV14W4P64Eo3/?p=2&buvid=tracker&t=30&spm_id_from=share')
   ]],
   ['Bilibili direct link', 'https://www.bilibili.com/video/BV1QC3G6DEKX/?t=30&vd_source=tracker',
     'https://www.bilibili.com/video/BV1QC3G6DEKX?t=30'],
   ['Douyin slides', 'https://v.douyin.com/demo/', 'https://www.douyin.com/note/7430066574024887564', [
-    moved('https://v.douyin.com/demo/', 'https://www.iesdouyin.com/share/slides/7430066574024887564/?did=tracker&mid=tracker&u_code=tracker&utm_source=copy')
+    moved('https://v.douyin.com/demo/', 'https://www.iesdouyin.com/share/slides/7430066574024887564/?did=tracker&mid=tracker&u_code=tracker&utm_source=copy&region=CN&titleType=title#detail')
   ]],
-  ['Douyin video', 'https://www.douyin.com/video/7572137081724485746?enter_from=share',
+  ['Douyin video share', 'https://v.douyin.com/demo-video/', 'https://www.douyin.com/video/7572137081724485746', [
+    moved('https://v.douyin.com/demo-video/', 'https://www.douyin.com/video/7572137081724485746?region=CN&titleType=title&share_sign=demo&app=demo')
+  ]],
+  ['Douyin video', 'https://www.douyin.com/video/7572137081724485746?enter_from=share&previous_page=app_code_link&unknown=demo#detail',
     'https://www.douyin.com/video/7572137081724485746'],
+  ['Douyin mobile video', 'https://m.douyin.com/share/video/7691373099196384616?region=CN&titleType=title',
+    'https://www.douyin.com/video/7691373099196384616'],
+  ['Douyin search page', 'https://www.douyin.com/search/example?modal_id=7572137081724485746&enter_from=share',
+    'https://www.douyin.com/search/example?modal_id=7572137081724485746'],
   ['Kuaishou', 'https://v.kuaishou.com/demo', 'https://v.m.chenzhongtech.com/fw/photo/3x3vgh9gnd6x67a?shareToken=demo', [
     moved('https://v.kuaishou.com/demo', 'https://v.m.chenzhongtech.com/fw/photo/3x3vgh9gnd6x67a?shareId=tracker&shareToken=demo')
   ]],
@@ -58,36 +69,55 @@ const cases = [
     html('https://m.tb.cn/h.profile?tk=demo', "var status = 'true'; var url = 'https://pages.goofish.com/sharexy?userid=12345&amp;bft=personal&amp;ut_sk=tracker';")
   ]],
   ['Goofish item', 'https://www.goofish.com/item?id=959640115874&spm=tracker', 'https://www.goofish.com/item?id=959640115874'],
-  ['Taobao: multiple hops', 'https://m.tb.cn/h.product', 'https://item.taobao.com/item.htm?id=532034800285&skuId=123#detail', [
+  ['Taobao: current share short link', 'https://e.tb.cn/h.product?tk=demo',
+    'https://item.taobao.com/item.htm?id=532034800285', [
+      html('https://e.tb.cn/h.product?tk=demo', "var url = 'https://item.taobao.com/item.htm?ut_sk=tracker&amp;id=532034800285&amp;sourceType=item&amp;skuId=123&amp;price=7.99&amp;extra=unknown#detail'; var status = 'true';")
+    ]],
+  ['Taobao: expired share short link', 'https://e.tb.cn/h.expired?tk=demo', '', [
+    html('https://e.tb.cn/h.expired?tk=demo', "var url = 'https://item.taobao.com/item.htm?id=123'; var status = 'false';")
+  ]],
+  ['Taobao: multiple hops', 'https://m.tb.cn/h.product', 'https://item.taobao.com/item.htm?id=532034800285', [
     html('https://m.tb.cn/h.product', "var url = 'https://s.click.taobao.com/t?srItem=1&amp;e=demo';"),
     moved('https://s.click.taobao.com/t?srItem=1&e=demo', 'https://item.taobao.com/item.htm?id=532034800285&skuId=123&spm=tracker#detail')
   ]],
-  ['Taobao: opaque affiliate link', 'https://m.tb.cn/h.opaque', 'https://m.tb.cn/h.opaque', [
+  ['Taobao: opaque affiliate link', 'https://m.tb.cn/h.opaque', '', [
     html('https://m.tb.cn/h.opaque', "var url = 'https://s.click.taobao.com/t?srItem=1&e=demo';"),
     html('https://s.click.taobao.com/t?srItem=1&e=demo', "var real_jump_address = 'https://s.click.taobao.com/t?srItem=1&amp;e=demo&amp;ref=tracker';")
   ]],
-  ['Tmall', 'https://detail.tmall.com/item.htm?id=532034800285&skuId=123&spm=tracker',
-    'https://detail.tmall.com/item.htm?id=532034800285&skuId=123'],
+  ['Tmall', 'https://detail.tmall.com/item.htm?id=532034800285&skuId=123&spm=tracker&shareUniqueId=share',
+    'https://detail.tmall.com/item.htm?id=532034800285'],
+  ['Taobao: alternate item ID', 'https://h5.m.taobao.com/awp/core/detail/item.htm?shareDetailItemId=9007199254740993&price=7.99',
+    'https://h5.m.taobao.com/awp/core/detail/item.htm?id=9007199254740993'],
+  ['Taobao: missing item ID', 'https://item.taobao.com/item.htm?skuId=123&spm=tracker', ''],
+  ['Taobao: search page', 'https://s.taobao.com/search?q=example&spm=tracker', 'https://s.taobao.com/search?q=example'],
+  ['JD: 3.cn product share', 'https://3.cn/3-ABC123?jkl=@demo12345678@', 'https://item.jd.com/100317829887.html', [
+    moved('https://3.cn/3-ABC123?jkl=@demo12345678@',
+      'https://item.jd.com/100317829887.html?ad_od=share&gx=demo_1&gxd=demo-2&jkl=@demo12345678@')
+  ]],
   ['JD short link', 'https://u.jd.com/demo', 'https://item.jd.com/100317829887.html', [
     moved('https://u.jd.com/demo', '/jda?e=demo'),
-    moved('https://u.jd.com/jda?e=demo', '//item.m.jd.com/product/100317829887.html?sourceType=share')
+    moved('https://u.jd.com/jda?e=demo', '//item.m.jd.com/product/100317829887.html?sourceType=share&gx=demo#detail')
   ]],
-  ['JD: opaque app link', 'https://u.jd.com/opaque', 'https://u.jd.com/opaque', [
+  ['JD: direct product link', 'https://item.jd.com/100317829887.html?unknown=demo#detail',
+    'https://item.jd.com/100317829887.html'],
+  ['JD: search page', 'https://search.jd.com/Search?keyword=example&sourceType=share',
+    'https://search.jd.com/Search?keyword=example'],
+  ['JD: opaque app link', 'https://u.jd.com/opaque', '', [
     html('https://u.jd.com/opaque', "var hrl='https://u.jd.com/jda?e=opaque';"),
     html('https://u.jd.com/jda?e=opaque', '<p>Open the app</p>')
   ]],
   ['Pinduoduo', 'https://mobile.yangkeduo.com/goods.html?goods_id=998636881187&refer_share_uin=tracker',
     'https://mobile.yangkeduo.com/goods.html?goods_id=998636881187'],
-  ['Fallback: login', 'https://t.cn/login-example', 'https://t.cn/login-example', [
+  ['Unresolved: login', 'https://t.cn/login-example', '', [
     moved('https://t.cn/login-example', 'https://visitor.passport.weibo.cn/visitor/visitor')
   ]],
-  ['Fallback: homepage', 'https://xhslink.com/a/expired', 'https://xhslink.com/a/expired', [
+  ['Unresolved: homepage', 'https://xhslink.com/a/expired', '', [
     moved('https://xhslink.com/a/expired', 'https://www.xiaohongshu.com/')
   ]],
-  ['Fallback: unknown destination', 'https://b23.tv/unknown', 'https://b23.tv/unknown', [
+  ['Unresolved: unknown destination', 'https://b23.tv/unknown', '', [
     moved('https://b23.tv/unknown', 'https://bilibili.com.example.test/video/BV14W4P64Eo3')
   ]],
-  ['Fallback: redirect cycle', 'https://u.jd.com/cycle', 'https://u.jd.com/cycle', [
+  ['Unresolved: redirect cycle', 'https://u.jd.com/cycle', '', [
     moved('https://u.jd.com/cycle', '/cycle')
   ]]
 ];
@@ -151,7 +181,9 @@ async function main() {
     assert.equal(await links.getShareLink(text), before, platform);
     const after = await links.getFullLink(before);
     assert.equal(after, expected, platform);
-    assert.equal(await links.replaceOutputText(text, after), `「${expected}」 share text`, platform);
+    if (after) {
+      assert.equal(await links.replaceOutputText(text, after), `「${expected}」 share text`, platform);
+    }
     verify();
     rows.push(`| ${platform} | \`${before}\` | \`${after}\` |`);
   }
