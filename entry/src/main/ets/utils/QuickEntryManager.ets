@@ -89,6 +89,11 @@ export class QuickEntryManager {
       QuickEntryManager.queueNavigation(MainTab.VAULT);
       return;
     }
+    // Send 是桌面卡片入口，无需注册到系统快捷菜单或托盘。
+    if (value === 'send') {
+      QuickEntryManager.queueNavigation(MainTab.SEND);
+      return;
+    }
     const item = QuickEntryManager.items.find((entry: QuickEntryItem) => entry.id === value);
     if (!item) {
       return;

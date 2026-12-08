@@ -87,6 +87,8 @@ struct HomowardenQuickAccess {
           Blank().width(5)
           this.actionButton($r('app.media.icon_password'), $r('app.string.nav_generator'), 'generator')
           Blank().width(5)
+          this.actionButton($r('app.media.icon_nav_send'), $r('app.string.nav_send'), 'send')
+          Blank().width(5)
           this.actionButton($r('app.media.icon_nav_share'), $r('app.string.nav_share'), 'share')
         }
         .width('100%')
