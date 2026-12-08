@@ -45,6 +45,8 @@ export struct Sure2SharePage {
       timestamp: Date.now()
     }
     await dbUtil.insertData('history', item);
+    // 分栏的历史页不会因保存而重新打开；写入成功后通知已挂载的列表。
+    AppStorage.setOrCreate<number>('shareHistoryRevision', (AppStorage.get<number>('shareHistoryRevision') ?? 0) + 1);
     AppToast.show(this.getUIContext(), $r('app.string.share_convert_success'));
     } catch (error) {
       AppErrorDialog.showError(this.getUIContext(), error as Object,

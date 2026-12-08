@@ -20,6 +20,7 @@ export function HistoryPageBuilder() {
 struct History {
   @StorageLink('localeRevision') @Watch('handleLocaleRevision') localeRevision: number = 0;
   @StorageLink('activeSplitView') isSplitView: boolean = false;
+  @StorageProp('shareHistoryRevision') @Watch('handleHistoryRevision') historyRevision: number = 0;
   pathInfos: NavPathStack = new NavPathStack();
   @State searchText: string = '';
   @State historyList: HistoryItem[] = [];
@@ -30,6 +31,7 @@ struct History {
   private refreshTimer: number = -1;
   private isPageActive: boolean = false;
   private appearanceGeneration: number = 0;
+  private historyLoadGeneration: number = 0;
 
   async aboutToAppear() {
     this.isPageActive = true;
@@ -94,10 +96,20 @@ struct History {
     this.filteredList = [...this.filteredList];
   }
 
-  // 从数据库加载历史记录
+  /** 保存成功后用当前搜索词刷新，不重建页面或清空选中状态。 */
+  private handleHistoryRevision(): void {
+    if (this.isPageActive) {
+      void this.loadHistory();
+    }
+  }
+
+  /** 历史更新和搜索可能同时查询，只有当前页面上的最后一次查询可以回填。 */
   async loadHistory(): Promise<boolean> {
+    const generation = ++this.historyLoadGeneration;
+    const appearance = this.appearanceGeneration;
     try {
       const results = await this.dbUtil.queryHistoryBySearch(this.searchText);
+      if (generation !== this.historyLoadGeneration || appearance !== this.appearanceGeneration) { return true; }
       const historyItems: HistoryItem[] = [];
       for (let i = 0; i < results.length; i++) {
         const row = results[i];
@@ -112,6 +124,7 @@ struct History {
       this.filteredList = this.historyList;
       return true;
     } catch (err) {
+      if (generation !== this.historyLoadGeneration || appearance !== this.appearanceGeneration) { return true; }
       console.error(`Failed to load history. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_load_failed'));
       return false;
