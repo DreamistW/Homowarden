@@ -40,7 +40,7 @@ export class SendService {
     });
   }
 
-  /** 查看详情时才解密文本字段。 */
+  /** 查看详情时才解密正文和私密备注。 */
   static async get(id: string): Promise<SendDetail> {
     const api = await SendApi.open();
     const item = await api.get(id);
@@ -64,25 +64,27 @@ export class SendService {
       const key = await SendCodec.deriveKey(seed);
       const name = await CryptoUtil.encryptField(draft.name, key);
       const text = await CryptoUtil.encryptField(draft.text, key);
-      if (name.length > MAX_FIELD_LENGTH || text.length > MAX_FIELD_LENGTH) {
+      const notes = await CryptoUtil.encryptField(draft.notes, key);
+      if (name.length > MAX_FIELD_LENGTH || text.length > MAX_FIELD_LENGTH || notes.length > MAX_FIELD_LENGTH) {
         throw new Error('send_limit');
       }
       const existingPassword = existing?.password ?? null;
       const wasProtected = existing ? SendService.hasPassword(existing) : false;
+      const removePassword = draft.removePassword && wasProtected;
       const password = draft.newPassword === null ? null : await SendCodec.derivePasswordProof(draft.newPassword, seed);
       const body: SendWriteRequest = {
         type: SendType.TEXT,
-        authType: SendService.writeAuthType(api, wasProtected, password !== null),
+        authType: removePassword ? NO_AUTH : SendService.writeAuthType(api, wasProtected, password !== null),
         emails: null,
         password,
         name,
-        notes: existing?.notes ?? null,
-        text: { text: text || null, hidden: existing?.text?.hidden ?? false },
+        notes: notes || null,
+        text: { text: text || null, hidden: draft.hideText },
         file: null,
         key: existing ? wrapped : await SendCodec.wrapSeed(seed, userKey),
         maxAccessCount: draft.maxAccessCount,
         disabled: existing?.disabled ?? false,
-        hideEmail: existing?.hideEmail ?? false,
+        hideEmail: draft.hideEmail,
         expirationDate: draft.expirationDate,
         deletionDate: draft.deletionDate
       };
@@ -95,18 +97,51 @@ export class SendService {
           throw new Error('send_changed');
         }
         const updated = await api.update(id, body);
-        if ((password !== null && (!updated.password || updated.password === existingPassword)) ||
+        if (!SendService.matchesPrivacyOptions(updated, body)) {
+          throw new Error('send_response_invalid');
+        }
+        if (removePassword) {
+          await SendService.confirmPasswordRemoval(api, id, wrapped, updated);
+        } else if ((password !== null && (!updated.password || updated.password === existingPassword)) ||
           (password === null && wasProtected && !SendService.hasPassword(updated))) {
           throw new Error('send_password_not_saved');
         }
       } else {
         const created = await api.create(body);
-        if (password !== null && !created.password) {
+        if (!SendService.matchesPrivacyOptions(created, body) || (password !== null && !created.password)) {
           throw new Error('send_create_unknown');
         }
       }
     } finally {
       seed.fill(0);
+    }
+  }
+
+  /** 服务端必须回显已保存的隐私设置，避免把忽略开关的响应当成成功。 */
+  private static matchesPrivacyOptions(item: SendJson, body: SendWriteRequest): boolean {
+    return (item.hideEmail === true) === body.hideEmail && (item.notes || null) === body.notes &&
+      (body.type !== SendType.TEXT || (item.text?.hidden === true) === (body.text?.hidden === true));
+  }
+
+  /** 部分旧版保留 PUT 中的空密码；确认版本后改走专用移除端点。 */
+  private static async confirmPasswordRemoval(api: SendApiSession, id: string, wrapped: string,
+    updated: SendJson): Promise<void> {
+    let result = updated;
+    if (SendService.hasPassword(updated)) {
+      const current = await api.get(id);
+      SendService.assertRevision(current, updated.revisionDate ?? null);
+      if (SendService.editableKey(current) !== wrapped || current.password !== updated.password) {
+        throw new Error('send_changed');
+      }
+      try {
+        result = await api.removePassword(id, wrapped);
+      } catch (_) {
+        api.assertCurrent();
+        throw new Error('send_password_not_removed');
+      }
+    }
+    if (!SendService.isEditable(result) || SendService.hasPassword(result)) {
+      throw new Error('send_password_not_removed');
     }
   }
 
@@ -216,6 +251,9 @@ export class SendService {
       name: '',
       type: item.type === SendType.TEXT || item.type === SendType.FILE ? item.type : null,
       text: '',
+      notes: '',
+      hideEmail: item.hideEmail === true,
+      hideText: item.type === SendType.TEXT && item.text?.hidden === true,
       hasPassword: SendService.hasPassword(item),
       revisionDate: item.revisionDate ?? null,
       disabled: item.disabled === true,
@@ -234,9 +272,12 @@ export class SendService {
       seed = await SendCodec.unwrapSeed(item.key, userKey);
       const key = await SendCodec.deriveKey(seed);
       const name = await CryptoUtil.decryptField(item.name, key);
-      const text = includeBody ? await CryptoUtil.decryptField(item.text?.text, key) : '';
+      if (includeBody) {
+        const notes = await CryptoUtil.decryptField(item.notes, key);
+        detail.text = await CryptoUtil.decryptField(item.text?.text, key);
+        detail.notes = notes;
+      }
       detail.name = name;
-      detail.text = text;
       detail.editable = !!detail.revisionDate && SendService.isEditable(item);
       detail.unreadable = false;
     } catch (_) {
@@ -249,7 +290,7 @@ export class SendService {
 
   /** 先校验文本、期限及次数，加密后再检查实际密文长度。 */
   private static validateDraft(draft: SendDraft): void {
-    if (draft.newPassword !== null && draft.newPassword.trim().length === 0) {
+    if (draft.newPassword !== null && (draft.removePassword || draft.newPassword.trim().length === 0)) {
       throw new Error('send_password_invalid');
     }
     const now = Date.now();
@@ -264,7 +305,8 @@ export class SendService {
     if (count !== null && (!Number.isInteger(count) || count < 1 || count > MAX_ACCESS_COUNT)) {
       throw new Error('send_access_count_invalid');
     }
-    if (!draft.name.trim() || draft.name.length > MAX_FIELD_LENGTH || draft.text.length > MAX_FIELD_LENGTH) {
+    if (!draft.name.trim() || draft.name.length > MAX_FIELD_LENGTH || draft.text.length > MAX_FIELD_LENGTH ||
+      draft.notes.length > MAX_FIELD_LENGTH) {
       throw new Error('send_limit');
     }
   }

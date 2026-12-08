@@ -26,6 +26,11 @@ export interface SendSummary {
 
 export interface SendDetail extends SendSummary {
   text: string;
+  /** 私密备注仅在所有者详情中解密。 */
+  notes: string;
+  hideEmail: boolean;
+  /** 文本 Send 的接收方打开链接时是否默认折叠正文。 */
+  hideText: boolean;
   /** 仅记录密码保护状态；服务端验证值不会进入界面。 */
   hasPassword: boolean;
   /** 打开详情时读取的服务端版本，用于拒绝覆盖新版本。 */
@@ -35,14 +40,19 @@ export interface SendDetail extends SendSummary {
 export interface SendDraft {
   name: string;
   text: string;
+  notes: string;
+  hideEmail: boolean;
+  hideText: boolean;
   /** null 表示不设置新密码，已有密码保持不变。 */
   newPassword: string | null;
+  /** 只有明确点击移除，保存时才清除已有密码。 */
+  removePassword: boolean;
   expirationDate: string | null;
   deletionDate: string;
   maxAccessCount: number | null;
 }
 
-/** 文本字段负载；hidden 只原样回写，不对外暴露。 */
+/** 文本字段负载；hidden 控制接收方打开链接时的正文显示。 */
 export interface SendTextPayload {
   text?: string | null;
   hidden?: boolean | null;

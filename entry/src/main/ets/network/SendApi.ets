@@ -88,6 +88,18 @@ export class SendApiSession {
     return updated;
   }
 
+  /** 兼容只支持独立移除密码接口的旧版服务器。 */
+  async removePassword(id: string, wrappedKey: string): Promise<SendJson> {
+    const path = `${this.recordPath(id)}/remove-password`;
+    const response: AxiosResponse<SendJson> =
+      await this.request<SendJson>(() => this.client.put(path, null, this.config));
+    const updated = response.data;
+    if (!updated?.id || updated.id.toLowerCase() !== id.toLowerCase() || updated.key !== wrappedKey) {
+      throw new Error('send_response_invalid');
+    }
+    return updated;
+  }
+
   /** 永久删除已有记录。 */
   async remove(id: string): Promise<void> {
     const path = this.recordPath(id);

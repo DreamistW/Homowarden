@@ -1,11 +1,9 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { AppToast } from '../utils/AppToast';
-import { common } from '@kit.AbilityKit';
-import { uniformTypeDescriptor } from '@kit.ArkData';
+import { common, Want, wantConstant } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { systemShare } from '@kit.ShareKit';
 import { Logger } from '@nzy/logger';
-import { AdaptiveTextButton } from '../component/AdaptiveButton';
+import { AdaptiveIconButton, AdaptiveTextButton } from '../component/AdaptiveButton';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
 import { ConfirmDialog } from '../component/ConfirmDialog';
@@ -17,7 +15,7 @@ import { SendDetailViewModel } from '../viewmodel/SendDetailViewModel';
 import { SendListStatus, SendListViewModel } from '../viewmodel/SendListViewModel';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 
-/** 详情路由只携带 Send ID 和刷新回调，不携带明文或链接密钥。 */
+/** 详情路由只携带 Send ID 和回调，不携带明文或链接密钥。 */
 export interface SendDetailParams {
   id: string;
   onChanged: () => void;
@@ -45,6 +43,9 @@ enum SendLinkAction {
 interface SendFormSnapshot {
   name: string;
   text: string;
+  notes: string;
+  hideEmail: boolean;
+  hideText: boolean;
   expirationSeconds: number;
   customExpirationIso: string;
   deletionDays: number;
@@ -68,7 +69,11 @@ export struct SendDetailPage {
   // 表单草稿
   @State name: string = '';
   @State text: string = '';
+  @State notes: string = '';
+  @State hideEmail: boolean = false;
+  @State hideText: boolean = false;
   @State newPassword: string = '';
+  @State removePassword: boolean = false;
   @State expirationSeconds: number = NEVER_SECONDS;
   @State deletionDays: number = 7;
   @State maxAccessText: string = '';
@@ -262,7 +267,11 @@ export struct SendDetailPage {
   private resetDraft(): void {
     this.name = '';
     this.text = '';
+    this.notes = '';
+    this.hideEmail = false;
+    this.hideText = false;
     this.newPassword = '';
+    this.removePassword = false;
     this.expirationSeconds = NEVER_SECONDS;
     this.deletionDays = 7;
     this.maxAccessText = '';
@@ -315,7 +324,11 @@ export struct SendDetailPage {
   private applyDraft(detail: SendDetail): void {
     this.name = detail.name;
     this.text = detail.text;
+    this.notes = detail.notes;
+    this.hideEmail = detail.hideEmail;
+    this.hideText = detail.hideText;
     this.newPassword = '';
+    this.removePassword = false;
     if (detail.expirationDate) {
       this.expirationSeconds = KEEP_CUSTOM;
       this.customExpirationIso = detail.expirationDate;
@@ -377,7 +390,7 @@ export struct SendDetailPage {
 
   private hasUnsavedChanges(): boolean {
     // 新密码不写入用于比较的 JSON 快照。
-    return this.isEditable && (this.newPassword.length > 0 ||
+    return this.isEditable && (this.newPassword.length > 0 || this.removePassword ||
       JSON.stringify(this.formSnapshot()) !== this.originalSnapshot);
   }
 
@@ -385,6 +398,9 @@ export struct SendDetailPage {
     return {
       name: this.name,
       text: this.text,
+      notes: this.notes,
+      hideEmail: this.hideEmail,
+      hideText: this.hideText,
       expirationSeconds: this.expirationSeconds,
       customExpirationIso: this.customExpirationIso,
       deletionDays: this.deletionDays,
@@ -488,7 +504,11 @@ export struct SendDetailPage {
     const draft: SendDraft = {
       name: name,
       text: this.text,
+      notes: this.notes,
+      hideEmail: this.hideEmail,
+      hideText: this.hideText,
       newPassword: this.newPassword.length === 0 ? null : this.newPassword,
+      removePassword: this.removePassword,
       expirationDate: expirationDate,
       deletionDate: deletionDate,
       maxAccessCount: maxAccessCount
@@ -547,6 +567,7 @@ export struct SendDetailPage {
       this.isEditable = false;
       this.originalSnapshot = '';
       this.newPassword = '';
+      this.removePassword = false;
       this.createOutcomeUnknown = false;
       this.notifyChanged();
       AppToast.show(this.getUIContext(),
@@ -587,6 +608,8 @@ export struct SendDetailPage {
         return $r('app.string.send_password_invalid');
       case 'send_password_not_saved':
         return $r('app.string.send_password_not_saved');
+      case 'send_password_not_removed':
+        return $r('app.string.send_password_not_removed');
       default:
         return $r('app.string.error_save_failed');
     }
@@ -713,17 +736,23 @@ export struct SendDetailPage {
     }
   }
 
-  /** 系统分享只接收原始超链接，不附带正文、备注或密码。 */
+  /** 通过 OpenHarmony 的应用选择器分享链接，只向选中的应用传递超链接。 */
   private async showLinkSharePanel(link: string): Promise<void> {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!context) {
       throw new Error('send_share_context_missing');
     }
-    const data = new systemShare.SharedData({ utd: uniformTypeDescriptor.UniformDataType.HYPERLINK, content: link });
-    await new systemShare.ShareController(data).show(context, {
-      selectionMode: systemShare.SelectionMode.SINGLE,
-      previewMode: systemShare.SharePreviewMode.DEFAULT
-    });
+    const shareWant: Want = {
+      action: wantConstant.Action.ACTION_SEND_DATA,
+      uri: link,
+      type: 'text/uri-list',
+      parameters: { 'ohos.extra.param.key.shareUrl': link }
+    };
+    const chooser: Want = {
+      action: wantConstant.Action.ACTION_SELECT,
+      parameters: { [wantConstant.Params.INTENT_PARAMS_INTENT]: shareWant }
+    };
+    await context.startAbility(chooser);
   }
 
   private statusText(item: SendDetail): ResourceStr {
@@ -894,23 +923,24 @@ export struct SendDetailPage {
       if (!item.unreadable) {
         this.linkActions()
       }
-      Column() {
-        this.fieldLabel($r('app.string.send_field_text'))
-        Text(item.unreadable ? $r('app.string.send_unreadable_description') : item.text)
-          .fontSize(15)
-          .fontColor(item.unreadable ? $r('app.color.send_text_secondary') : $r('app.color.send_text_primary'))
-          .width('100%')
-          .padding(16)
-          .borderRadius(16)
-          .backgroundColor($r('app.color.send_field_background'))
+      this.readOnlyField($r('app.string.send_field_text'),
+        item.unreadable ? $r('app.string.send_unreadable_description') : item.text, item.unreadable)
+      if (!item.unreadable && item.notes.length > 0) {
+        this.readOnlyField($r('app.string.send_private_notes'), item.notes, false)
       }
-      .width('100%')
-      .margin({ bottom: 16 })
 
       Column() {
         if (item.type === SendType.TEXT) {
           this.metaRow($r('app.string.send_password'), item.hasPassword ?
             $r('app.string.send_password_set') : $r('app.string.send_password_not_set'))
+          Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+          this.metaRow($r('app.string.send_hide_email'), item.hideEmail ?
+            $r('app.string.common_yes') : $r('app.string.common_no'))
+          Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+        }
+        if (item.type === SendType.TEXT) {
+          this.metaRow($r('app.string.send_hide_text'), item.hideText ?
+            $r('app.string.common_yes') : $r('app.string.common_no'))
           Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
         }
         this.metaRow($r('app.string.send_field_expiration'),
@@ -985,6 +1015,23 @@ export struct SendDetailPage {
       .onClick(() => { void this.runLinkAction(action); })
   }
 
+  /** 正文和私密备注使用相同的只读字段样式。 */
+  @Builder
+  private readOnlyField(label: ResourceStr, value: ResourceStr, unavailable: boolean) {
+    Column() {
+      this.fieldLabel(label)
+      Text(value)
+        .fontSize(15)
+        .fontColor(unavailable ? $r('app.color.send_text_secondary') : $r('app.color.send_text_primary'))
+        .width('100%')
+        .padding(16)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.send_field_background'))
+    }
+    .width('100%')
+    .margin({ bottom: 16 })
+  }
+
   @Builder
   private metaRow(label: ResourceStr, value: ResourceStr) {
     Row() {
@@ -999,6 +1046,24 @@ export struct SendDetailPage {
     }
     .width('100%')
     .padding({ top: 14, bottom: 14 })
+  }
+
+  /** 新建和编辑共用的隐私开关行。 */
+  @Builder
+  private privacySwitch(label: Resource, isOn: boolean, onChange: (value: boolean) => void) {
+    Row({ space: 12 }) {
+      Text(label)
+        .fontSize(14)
+        .fontColor($r('app.color.cipher_label_foreground'))
+        .layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn })
+        .selectedColor($r('app.color.brand_accent_color'))
+        .accessibilityText(label)
+        .enabled(!this.isSaving)
+        .onChange(onChange)
+    }
+    .width('100%')
+    .margin({ bottom: 16 })
   }
 
   /** 新建/编辑表单，沿用详情页标签加输入框风格。 */
@@ -1031,18 +1096,62 @@ export struct SendDetailPage {
       .margin({ bottom: 16 })
 
       Column() {
-        this.fieldLabel($r('app.string.send_password'))
-        TextInput({ text: this.newPassword, placeholder: this.detail?.hasPassword ?
-          $r('app.string.send_password_keep') : $r('app.string.send_password_optional') })
-          .type(InputType.Password)
-          .accessibilityText($r('app.string.send_password'))
+        this.fieldLabel($r('app.string.send_private_notes'))
+        TextArea({ text: this.notes, placeholder: $r('app.string.send_private_notes') })
+          .accessibilityText($r('app.string.send_private_notes'))
           .fontSize(15)
+          .constraintSize({ minHeight: 80 })
           .onChange((value: string) => {
-            this.newPassword = value;
+            this.notes = value;
           })
       }
       .width('100%')
       .margin({ bottom: 16 })
+
+      Column() {
+        this.fieldLabel($r('app.string.send_password'))
+        Row({ space: 8 }) {
+          TextInput({ text: this.newPassword, placeholder: this.removePassword ?
+            $r('app.string.send_password_removal_pending') : (this.detail?.hasPassword ?
+              $r('app.string.send_password_keep') : $r('app.string.send_password_optional')) })
+            .type(InputType.Password)
+            .accessibilityText($r('app.string.send_password'))
+            .fontSize(15)
+            .layoutWeight(1)
+            .enabled(!this.isSaving)
+            .onChange((value: string) => {
+              this.newPassword = value;
+              if (value.length > 0) {
+                this.removePassword = false;
+              }
+            })
+          AdaptiveIconButton({
+            icon: $r('app.media.icon_delete'),
+            accessibilityLabel: $r('app.string.send_password_remove'),
+            barWidth: 44,
+            barHeight: 44,
+            contentPadding: 0,
+            barBottomMargin: 0,
+            translucent: true,
+            buttonEnabled: !this.isSaving && (this.newPassword.length > 0 ||
+              (this.detail?.hasPassword === true && !this.removePassword)),
+            onButtonClick: () => {
+              this.newPassword = '';
+              this.removePassword = this.detail?.hasPassword === true;
+            }
+          })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .margin({ bottom: 16 })
+
+      this.privacySwitch($r('app.string.send_hide_email'), this.hideEmail, (value: boolean) => {
+        this.hideEmail = value;
+      })
+      this.privacySwitch($r('app.string.send_hide_text'), this.hideText, (value: boolean) => {
+        this.hideText = value;
+      })
 
       Column() {
         this.fieldLabel($r('app.string.send_field_expiration'))

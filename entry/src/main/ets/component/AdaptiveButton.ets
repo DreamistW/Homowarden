@@ -62,6 +62,7 @@ export struct AdaptiveIconButton {
   barBottomMargin: number = BUTTON_CONTENT_PADDING;
   translucent: boolean = false;
   buttonBackgroundColor: ResourceColor = $r('app.color.button_background_color');
+  @Prop buttonEnabled: boolean = true;
   onButtonClick?: () => void;
 
   build() {
@@ -84,6 +85,7 @@ export struct AdaptiveIconButton {
       .width(this.barWidth)
       .height(this.barHeight)
       .accessibilityText(this.accessibilityLabel)
+      .enabled(this.buttonEnabled)
       .onClick(() => {
         this.onButtonClick?.();
       })
