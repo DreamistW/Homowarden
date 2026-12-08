@@ -3,7 +3,7 @@ import { relationalStore } from '@kit.ArkData';
 import { Context } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Cipher, CipherField } from '../model/CipherModels';
-import { CipherItemType, DBTableName } from './Constants';
+import { CipherItemType, DBTableName, RDB_KEY_UNAVAILABLE } from './Constants';
 
 /** 最近一次已提交的密码库快照同步记录。 */
 export interface VaultSyncMetadata {
@@ -27,28 +27,26 @@ export class DatabaseUtil {
   }
 
   public static async init(context: Context): Promise<void> {
-    const STORE_CONFIG: relationalStore.StoreConfig = {
-      name: "homowarden.sql",
-      securityLevel: relationalStore.SecurityLevel.S4,
-      encrypt: true,
-      allowRebuild: false
-    }
-    // 仅本地数据库：不注册分布式表/调用同步或备份；backup_config 禁止备份恢复。
     if (!DatabaseUtil.initPromise) {
       DatabaseUtil.instance = new DatabaseUtil();
-      DatabaseUtil.initPromise = new Promise((resolve, reject) => {
-        relationalStore.getRdbStore(context, STORE_CONFIG, (err, store) => {
-          if (err) {
-            reject(err);
-            Logger.error(`Failed to get RdbStore, message: ${err.message}`);
-            return;
-          }
-          DatabaseUtil.store = store;
-          resolve();
-        });
-      });
+      DatabaseUtil.initPromise = DatabaseUtil.openVaultCache(context);
     }
     return DatabaseUtil.initPromise;
+  }
+
+  /** 密码库是服务端快照；密钥不可用时保留旧文件，另建加密缓存供重新同步。 */
+  private static async openVaultCache(context: Context): Promise<void> {
+    const config: relationalStore.StoreConfig = { name: 'homowarden.sql',
+      securityLevel: relationalStore.SecurityLevel.S4, encrypt: true, allowRebuild: false };
+    try {
+      // 只使用设备本地 RDB，保持系统备份和分布式同步关闭。
+      DatabaseUtil.store = await relationalStore.getRdbStore(context, config);
+    } catch (error) {
+      if ((error as BusinessError).code !== RDB_KEY_UNAVAILABLE) { throw error as Error; }
+      Logger.info('Vault cache key unavailable; opening encrypted resync cache');
+      config.name = 'homowarden-resync.sql';
+      DatabaseUtil.store = await relationalStore.getRdbStore(context, config);
+    }
   }
 
   async executeSql(sql: string): Promise<boolean> {
@@ -209,7 +207,7 @@ export class DatabaseUtil {
       DBTableName.FIELDS,
       DBTableName.NOTES,
       DBTableName.MAIN,
-      DBTableName.FOLDERS
+      DBTableName.FOLDERS, DBTableName.ORGANIZATIONS, DBTableName.COLLECTIONS, DBTableName.CIPHER_ACCESS
     ];
     const errors: string[] = [];
     for (const table of tables) {
@@ -484,6 +482,19 @@ export class DatabaseUtil {
     )
   `;
     await DatabaseUtil.getInstance().executeSql(createCiphersTable);
+    // 组织数据随账户快照原子替换；旧库通过建新表升级。
+    await DatabaseUtil.getInstance().executeSql(`CREATE TABLE IF NOT EXISTS ${DBTableName.ORGANIZATIONS} (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, wrapped_key TEXT, limit_item_deletion INTEGER
+    )`);
+    await DatabaseUtil.getInstance().executeSql(`CREATE TABLE IF NOT EXISTS ${DBTableName.COLLECTIONS} (
+      id TEXT PRIMARY KEY, organization_id TEXT NOT NULL, name TEXT NOT NULL,
+      read_only INTEGER, hide_passwords INTEGER, manage INTEGER
+    )`);
+    await DatabaseUtil.getInstance().executeSql(`CREATE TABLE IF NOT EXISTS ${DBTableName.CIPHER_ACCESS} (
+      id TEXT PRIMARY KEY, collection_ids TEXT, view_password INTEGER, can_delete INTEGER, can_restore INTEGER,
+      password_history TEXT, archived_date TEXT,
+      FOREIGN KEY (id) REFERENCES ciphers(id) ON DELETE CASCADE
+    )`);
     await DatabaseUtil.getInstance().executeSql(createCipherKeysTable);
     await DatabaseUtil.getInstance().executeSql(createLoginTable);
     await DatabaseUtil.getInstance().executeSql(createCardTable);

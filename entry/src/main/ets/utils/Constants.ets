@@ -114,6 +114,9 @@ export enum CipherFieldType {
 
 export enum DBTableName {
   FOLDERS = 'vault_folders',
+  ORGANIZATIONS = 'vault_organizations',
+  COLLECTIONS = 'vault_collections',
+  CIPHER_ACCESS = 'vault_cipher_access',
   MAIN = 'ciphers',
   KEYS = 'cipher_keys',
   LOGINS = 'cipher_logins',
@@ -123,6 +126,12 @@ export enum DBTableName {
   NOTES = 'cipher_secure_notes',
   SYNC_METADATA = 'vault_sync_metadata'
 }
+
+/** HarmonyOS RDB 无法取得原加密数据库的密钥。 */
+export const RDB_KEY_UNAVAILABLE = 14800020;
+
+/** 详情查看行保留 40 vp 按钮、上下各 6 vp 的按钮留白和各 8 vp 的行内边距。 */
+export const CIPHER_DETAIL_VIEW_ROW_HEIGHT = 68;
 
 export enum FilterType {
   ALL = 0,

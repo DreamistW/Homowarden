@@ -1,6 +1,7 @@
 import { relationalStore } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Context } from '@kit.AbilityKit';
+import { RDB_KEY_UNAVAILABLE } from './Constants';
 
 /** 生成器历史记录表名 */
 export const GENERATOR_HISTORY_TABLE = 'generator_history';
@@ -19,31 +20,31 @@ export class GeneratorDatabaseUtil {
   }
 
   public static async init(context: Context): Promise<void> {
-    const STORE_CONFIG: relationalStore.StoreConfig = {
+    if (!GeneratorDatabaseUtil.initPromise) {
+      GeneratorDatabaseUtil.instance = new GeneratorDatabaseUtil();
+      GeneratorDatabaseUtil.initPromise = GeneratorDatabaseUtil.openHistoryStore(context);
+    }
+    return GeneratorDatabaseUtil.initPromise;
+  }
+
+  /** 旧密钥丢失时保留原文件，新建加密历史库供读写和注销清理。 */
+  private static async openHistoryStore(context: Context): Promise<void> {
+    const config: relationalStore.StoreConfig = {
       name: 'generator_history.sql',
       securityLevel: relationalStore.SecurityLevel.S4,
       encrypt: true,
       allowRebuild: false
     }
     // 仅本地数据库：不注册分布式表/调用同步或备份；backup_config 禁止备份恢复。
-    if (!GeneratorDatabaseUtil.initPromise) {
-      GeneratorDatabaseUtil.instance = new GeneratorDatabaseUtil();
-      const storePromise: Promise<void> = new Promise((resolve, reject) => {
-        relationalStore.getRdbStore(context, STORE_CONFIG, (err, store) => {
-          if (err) {
-            reject(err);
-            console.log(`Failed to get RdbStore, message: ${err.message}`);
-            return;
-          }
-          GeneratorDatabaseUtil.store = store;
-          resolve();
-        });
-      });
-      GeneratorDatabaseUtil.initPromise = storePromise.then(async () => {
-        await GeneratorDatabaseUtil.getInstance().createTables();
-      });
+    try {
+      GeneratorDatabaseUtil.store = await relationalStore.getRdbStore(context, config);
+    } catch (error) {
+      if ((error as BusinessError).code !== RDB_KEY_UNAVAILABLE) { throw error as Error; }
+      console.info('Generator history key unavailable; opening encrypted recovery store');
+      config.name = 'generator_history-recovery.sql';
+      GeneratorDatabaseUtil.store = await relationalStore.getRdbStore(context, config);
     }
-    return GeneratorDatabaseUtil.initPromise;
+    await GeneratorDatabaseUtil.getInstance().createTables();
   }
 
   // 创建数据表

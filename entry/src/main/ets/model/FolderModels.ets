@@ -16,6 +16,7 @@ export interface FolderView {
 export interface FolderOption {
   value: string;
   text: ResourceStr;
+  group?: Resource; // 密码库筛选的分组标题
   count?: number;
   manageable?: boolean;
   editableName?: string;

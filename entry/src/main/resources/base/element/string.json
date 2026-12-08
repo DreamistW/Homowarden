@@ -1,5 +1,17 @@
 {
   "string": [
+    {"name":"cipher_collection_none","value":"No collection"},
+    {"name":"cipher_collection_unavailable","value":"Collection unavailable"},
+    {"name":"cipher_password_unavailable","value":"Password is not visible"},
+    {"name":"cipher_number_unavailable","value":"Card number is not visible"},
+    {"name":"cipher_code_unavailable","value":"Security code is not visible"},
+    {"name":"cipher_totp_unavailable","value":"Verification code is not visible"},
+    {"name":"vault_scope_title","value":"Filter by location"},
+    {"name":"vault_scope_search","value":"Search filters"},
+    {"name":"vault_scope_all","value":"All locations"},
+    {"name":"vault_scope_organizations","value":"Organizations"},
+    {"name":"vault_scope_collections","value":"Collections"},
+    {"name":"vault_scope_collection_unavailable","value":"%s / Collection unavailable"},
     {"name":"settings_anti_peep_unsupported_desc","value":"This device does not support privacy protection"},
     {"name":"log_export_ready","value":"Log file saved"},
     {"name":"settings_appearance","value":"Appearance settings"},

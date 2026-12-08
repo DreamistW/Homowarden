@@ -23,7 +23,6 @@ import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
-import { GENERATOR_HISTORY_TABLE, GeneratorDatabaseUtil } from '../utils/GeneratorDatabaseUtil';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppOptionFactory } from '../localization/AppOptionFactory';
@@ -698,12 +697,7 @@ export struct SettingsPage {
       cleanupErrors.push(`${error}`);
       Logger.error(`Failed to prepare vault for logout: ${error}`);
     }
-    try {
-      await GeneratorDatabaseUtil.getInstance().deleteAllData(GENERATOR_HISTORY_TABLE);
-    } catch (error) {
-      cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to clear generator history during logout: ${error}`);
-    }
+    // 注销只清除账户密码库和登录凭据；本机工具的历史不属于账户缓存。
     try {
       await DatabaseUtil.getInstance().clearVaultData();
     } catch (error) {

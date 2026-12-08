@@ -1,5 +1,6 @@
 import { AppDropdown } from './AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
+import { CIPHER_DETAIL_VIEW_ROW_HEIGHT } from '../utils/Constants';
 
 @Component
 export struct CipherDetailDropdownItem {
@@ -56,6 +57,7 @@ export struct CipherDetailDropdownItem {
       }
     }
     .width('100%')
+    .constraintSize({ minHeight: this.isEditable ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
     .padding({ top: 8, bottom: 8 })
   }
 }

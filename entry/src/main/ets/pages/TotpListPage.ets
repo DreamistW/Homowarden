@@ -14,6 +14,7 @@ export struct TotpListPage {
   @Prop symmetricKey: string = '';
   @Prop @Watch('handleActiveChanged') isActive: boolean = false;
   @Prop @Watch('handleDataRevisionChanged') dataRevision: number = 0;
+  @StorageLink('vaultAccessRevision') @Watch('handleAccessRevisionChanged') accessRevision: number = 0;
   onNavigateToDetail: (params: CipherDetailParams) => void = () => {};
   @State viewModel: TotpListViewModel = new TotpListViewModel();
   @State searchText: string = '';
@@ -25,6 +26,7 @@ export struct TotpListPage {
   @State pendingCipher: Cipher | null = null;
   private timerId: number = -1;
   private loadedRevision: number = -1;
+  private loadGeneration: number = 0;
   private passwordDialogController: CustomDialogController = new CustomDialogController({
     builder: FormDialog({
       title: $r('app.string.totp_master_title'),
@@ -46,6 +48,7 @@ export struct TotpListPage {
   }
 
   aboutToDisappear(): void {
+    this.loadGeneration++;
     // 页签不可见后停止秒级刷新，避免后台持续触发 UI 更新
     this.stopTimer();
   }
@@ -64,6 +67,16 @@ export struct TotpListPage {
     }
   }
 
+  /** 权限快照先提交、列表后更新；期间清除旧验证码，等新列表送达再解密。 */
+  private handleAccessRevisionChanged(): void {
+    this.loadGeneration++;
+    this.loadedRevision = -1;
+    this.viewModel = new TotpListViewModel();
+    this.displayCiphers = [];
+    this.pendingCipher = null;
+    this.isLoading = true;
+  }
+
   private async activate(): Promise<void> {
     // 仅在密码库数据修订变化时重新解密，普通页签切换只恢复计时器
     if (this.loadedRevision !== this.dataRevision) {
@@ -73,14 +86,22 @@ export struct TotpListPage {
   }
 
   private async reloadCiphers(): Promise<void> {
+    const generation = ++this.loadGeneration;
+    const revision = this.dataRevision;
     this.isLoading = true;
-    this.viewModel.allCiphers = this.ciphers;
-    this.viewModel.symmetricKey = this.symmetricKey;
-    await this.viewModel.loadLogins();
-    this.applyCurrentFilter();
-    // 加载结束后记录当前修订号，避免普通页签切换重复解密同一批数据
-    this.loadedRevision = this.dataRevision;
-    this.isLoading = false;
+    const reader = new TotpListViewModel();
+    reader.allCiphers = this.ciphers;
+    reader.symmetricKey = this.symmetricKey;
+    try {
+      if (await reader.loadLogins() && generation === this.loadGeneration) {
+        this.viewModel = reader;
+        this.applyCurrentFilter();
+        // 只记录本次读取的修订号，不把旧结果标记成新数据。
+        this.loadedRevision = revision;
+      }
+    } finally {
+      if (generation === this.loadGeneration) { this.isLoading = false; }
+    }
   }
 
   private applyCurrentFilter(): void {

@@ -13,6 +13,7 @@ import { FormDialog } from '../component/FormDialog';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { OptionDialog } from '../component/OptionDialog';
 import { FolderPicker } from '../component/FolderPicker';
+import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import { ALL_FOLDERS, FolderOption } from '../model/FolderModels';
 import { DataPreferences } from '@abner/datastore';
 import {
@@ -218,8 +219,13 @@ struct VaultContent {
     this.folderOptions = this.viewModel.buildFolderOptions(this.selectedType);
     // 外部删除当前空文件夹时保留选择入口，避免静默切到全部项目。
     if (!this.folderOptions.some((option: FolderOption) => option.value === this.selectedFolderId)) {
-      this.folderOptions = [...this.folderOptions,
-        { value: this.selectedFolderId, text: $r('app.string.folder_unavailable'), count: 0 }];
+      if (this.selectedFolderId.startsWith(ORGANIZATION_SCOPE) || this.selectedFolderId.startsWith(COLLECTION_SCOPE)) {
+        this.selectedFolderId = ALL_FOLDERS;
+        this.onFolderSelected(ALL_FOLDERS);
+      } else {
+        this.folderOptions = [...this.folderOptions,
+          { value: this.selectedFolderId, text: $r('app.string.folder_unavailable'), count: 0 }];
+      }
     }
     this.viewModel.filterCiphers(this.selectedType, this.searchText, this.selectedFolderId);
     this.displayCiphers = this.viewModel.filteredCiphers.slice();
@@ -739,11 +745,15 @@ struct VaultContent {
   }
 
   private async copyCipherField(cipher: Cipher, field: CipherCopyField): Promise<void> {
+    const accessRevision = VaultOrganizationRepository.accessRevision();
+    const sessionRevision = VaultViewModel.getSessionRevision();
     const detail = await this.loadQuickActionCipher(cipher);
     if (!detail) {
       return;
     }
     const value = await this.getCopyFieldValue(detail, field);
+    if (sessionRevision !== VaultViewModel.getSessionRevision() ||
+      (cipher.organizationId && accessRevision !== VaultOrganizationRepository.accessRevision())) { return; }
     if (value.length === 0) {
       AppErrorDialog.show(this.getUIContext(), $r('app.string.vault_copy_field_empty'));
       return;
@@ -1076,7 +1086,8 @@ export struct VaultPage {
 
   private openAddCipher(type: CipherItemType): void {
     const params: AddCipherParams = { symmetricKey: this.sharedSymmetricKey, type: type,
-      folderId: this.selectedFolderId === ALL_FOLDERS ? null : this.selectedFolderId || null };
+      folderId: this.selectedFolderId === ALL_FOLDERS || this.selectedFolderId.startsWith(ORGANIZATION_SCOPE) ||
+        this.selectedFolderId.startsWith(COLLECTION_SCOPE) ? null : this.selectedFolderId || null };
     this.openDetail(EntryRouter.AddCipherPage, params);
   }
 

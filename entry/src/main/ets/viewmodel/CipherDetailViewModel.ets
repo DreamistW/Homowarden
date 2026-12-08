@@ -21,6 +21,7 @@ import {
 import { DeviceUtil } from '../utils/DeviceUtil';
 import { relationalStore } from '@kit.ArkData';
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
+import { canDeleteCipher, canRestoreCipher, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 
 /**
  * 负责密码项详情的本地解密、远端变更及加密数据落库
@@ -54,20 +55,26 @@ export class CipherDetailViewModel {
   /**
    * 获取完整的密码项详情
    */
-  async getCipherDetail(cipher: Cipher): Promise<Cipher> {
+  async getCipherDetail(cipher: Cipher, includeCollections: boolean = false): Promise<Cipher> {
     this.isCipherDecrypted = false;
+    const accessRevision = VaultOrganizationRepository.accessRevision();
     // 从此处开始填充供界面使用的明文对象，完成前禁止进入编辑保存流程
-    this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, this.symmetricKey);
+    await VaultOrganizationRepository.refreshAccess(cipher);
+    const baseKey = await VaultOrganizationRepository.baseKey(cipher, this.symmetricKey);
+    if (includeCollections && cipher.organizationId) {
+      cipher.collectionNames = await VaultOrganizationRepository.loadCollectionNames(cipher, baseKey);
+    }
+    this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
     // 根据类型获取详细信息
     switch (cipher.type) {
       case CipherItemType.LOGIN:
-        cipher.login = await this.getCipherLogin(cipher.id);
+        cipher.login = await this.getCipherLogin(cipher.id, cipher.viewPassword !== false);
         break;
       case CipherItemType.NOTE:
         cipher.secureNote = await this.getCipherSecureNote(cipher.id);
         break;
       case CipherItemType.CARD:
-        cipher.card = await this.getCipherCard(cipher.id);
+        cipher.card = await this.getCipherCard(cipher.id, cipher.viewPassword !== false);
         break;
       case CipherItemType.IDENTITY:
         cipher.identity = await this.getCipherIdentity(cipher.id);
@@ -76,6 +83,9 @@ export class CipherDetailViewModel {
 
     // 获取自定义字段
     cipher.fields = await this.getCipherFields(cipher.id);
+    if (cipher.organizationId && accessRevision !== VaultOrganizationRepository.accessRevision()) {
+      throw new Error('vault_cache_unavailable');
+    }
     this.isCipherDecrypted = true;
     return cipher;
   }
@@ -83,15 +93,15 @@ export class CipherDetailViewModel {
   /**
    * 获取登录信息
    */
-  private async getCipherLogin(cipherId: string): Promise<CipherLogin> {
+  private async getCipherLogin(cipherId: string, viewPassword: boolean): Promise<CipherLogin> {
     const loginData = await this.queryDetailRows(DBTableName.LOGINS);
     const loginRecord = loginData.find(data => data.cipher_id === cipherId);
     if (!loginRecord) {
       throw new Error(`Cipher login not found: ${cipherId}`);
     }
     const username = await CryptoUtil.decryptField(loginRecord.username as string, this.cipherKey);
-    const password = await CryptoUtil.decryptField(loginRecord.password as string, this.cipherKey);
-    const totp = await CryptoUtil.decryptField(loginRecord.totp as string, this.cipherKey);
+    const password = viewPassword ? await CryptoUtil.decryptField(loginRecord.password as string, this.cipherKey) : '';
+    const totp = viewPassword ? await CryptoUtil.decryptField(loginRecord.totp as string, this.cipherKey) : '';
     let uris: CipherUri[] = [];
     if (loginRecord.uris) {
       uris = await this.parseUris(JSON.parse(loginRecord.uris as string));
@@ -131,7 +141,7 @@ export class CipherDetailViewModel {
   /**
    * 获取卡片信息
    */
-  private async getCipherCard(cipherId: string): Promise<CipherCard> {
+  private async getCipherCard(cipherId: string, viewPassword: boolean): Promise<CipherCard> {
     const cardData = await this.queryDetailRows(DBTableName.CARDS);
     const cardRecord = cardData.find(data => data.cipher_id === cipherId);
     if (!cardRecord) {
@@ -139,10 +149,10 @@ export class CipherDetailViewModel {
     }
     const cardholderName = await CryptoUtil.decryptField(cardRecord.cardholder_name as string, this.cipherKey);
     const brand = await CryptoUtil.decryptField(cardRecord.brand as string, this.cipherKey);
-    const number = await CryptoUtil.decryptField(cardRecord.number as string, this.cipherKey);
+    const number = viewPassword ? await CryptoUtil.decryptField(cardRecord.number as string, this.cipherKey) : '';
     const expMonth = await CryptoUtil.decryptField(cardRecord.exp_month as string, this.cipherKey);
     const expYear = await CryptoUtil.decryptField(cardRecord.exp_year as string, this.cipherKey);
-    const code = await CryptoUtil.decryptField(cardRecord.code as string, this.cipherKey);
+    const code = viewPassword ? await CryptoUtil.decryptField(cardRecord.code as string, this.cipherKey) : '';
     const cardItem: CipherCard = {
       cardholderName: cardholderName,
       brand: brand,
@@ -257,20 +267,41 @@ export class CipherDetailViewModel {
       if (!this.isCipherDecrypted) {
         throw new Error('cipher_not_decrypted');
       }
+      const accessRevision = VaultOrganizationRepository.accessRevision();
+      await this.verifyEditAccess(cipher);
       // 构建加密的密码项
       const encryptedCipher = await this.buildEncryptedCipher(cipher);
+      await this.verifyEditAccess(cipher);
       // 调用 API 更新
       const updatedCipher = await updateCipherApi(cipher.id, encryptedCipher);
+      await this.verifyEditAccess(cipher);
+      if (cipher.organizationId && accessRevision !== VaultOrganizationRepository.accessRevision()) {
+        throw new Error('vault_cache_unavailable');
+      }
       Logger.info('Cipher updated successfully');
       // 本地数据库只接收加密对象，当前界面继续保留原明文对象
       const cipherForDatabase = this.buildUpdatedEncryptedCipher(encryptedCipher, updatedCipher);
       await DatabaseUtil.getInstance().updateCipherToDatabase(cipherForDatabase);
+      if (cipherForDatabase.organizationId) {
+        await DatabaseUtil.getInstance().updateData(DBTableName.CIPHER_ACCESS, cipher.id,
+          VaultOrganizationRepository.accessValues(cipherForDatabase));
+      }
       this.applyUpdatedCipherMetadata(cipher, cipherForDatabase);
       return cipher;
     } catch (error) {
       const errorMessage = ErrorMessageUtil.getMessage(error as Object);
       Logger.error(`Failed to update cipher: ${errorMessage}`);
       throw error as Error;
+    }
+  }
+
+  /** 使用副本校验权限；旧表单缺失的密码不能在权限变化后被当作新值提交。 */
+  private async verifyEditAccess(cipher: Cipher): Promise<void> {
+    if (!cipher.organizationId) { return; }
+    const access = JSON.parse(JSON.stringify(cipher)) as Cipher;
+    await VaultOrganizationRepository.refreshAccess(access);
+    if (!access.edit || access.viewPassword !== cipher.viewPassword) {
+      throw new Error('cipher_action_not_allowed');
     }
   }
 
@@ -318,6 +349,8 @@ export class CipherDetailViewModel {
       name: updatedCipher.name || encryptedCipher.name,
       favorite: updatedCipher.favorite === undefined ? encryptedCipher.favorite : updatedCipher.favorite,
       edit: updatedCipher.edit === undefined ? encryptedCipher.edit : updatedCipher.edit,
+      permissions: updatedCipher.permissions ?? encryptedCipher.permissions,
+      viewPassword: updatedCipher.viewPassword ?? encryptedCipher.viewPassword,
       folderId: updatedCipher.folderId === undefined ? encryptedCipher.folderId : updatedCipher.folderId,
       organizationId: updatedCipher.organizationId === undefined ? encryptedCipher.organizationId : updatedCipher.organizationId,
       creationDate: updatedCipher.creationDate || encryptedCipher.creationDate,
@@ -361,6 +394,19 @@ export class CipherDetailViewModel {
     cipher.folderId = updatedCipher.folderId;
     cipher.organizationId = updatedCipher.organizationId;
     cipher.collectionIds = updatedCipher.collectionIds || cipher.collectionIds || [];
+    cipher.edit = updatedCipher.edit;
+    cipher.permissions = updatedCipher.permissions;
+    cipher.viewPassword = updatedCipher.viewPassword;
+    if (cipher.viewPassword === false) {
+      if (cipher.login) {
+        cipher.login.password = '';
+        cipher.login.totp = '';
+      }
+      if (cipher.card) {
+        cipher.card.number = '';
+        cipher.card.code = '';
+      }
+    }
   }
 
   /**
@@ -370,7 +416,8 @@ export class CipherDetailViewModel {
    */
   private async buildEncryptedCipher(cipher: Cipher): Promise<Cipher> {
     // 参数 cipher 是界面编辑后的明文；返回值才允许发送到服务端或写入数据库
-    this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, this.symmetricKey);
+    const baseKey = await VaultOrganizationRepository.baseKey(cipher, this.symmetricKey);
+    this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
     // 加密名称和备注
     const encName = await CryptoUtil.encryptField(cipher.name, this.cipherKey);
     const encNotes = cipher.notes && cipher.notes.trim().length > 0
@@ -385,6 +432,8 @@ export class CipherDetailViewModel {
       name: encName,
       favorite: cipher.favorite,
       edit: cipher.edit,
+      permissions: cipher.permissions,
+      viewPassword: cipher.viewPassword,
       folderId: cipher.folderId,
       organizationId: cipher.organizationId,
       creationDate: cipher.creationDate,
@@ -415,9 +464,23 @@ export class CipherDetailViewModel {
     switch (cipher.type) {
       case CipherItemType.LOGIN:
         encryptedCipher.login = await this.buildEncryptedLogin(cipher.login);
+        if (encryptedCipher.login && cipher.viewPassword === false) {
+          // 隐藏的字段不进入编辑草稿；写回时保留数据库中的原密文。
+          const row = await DatabaseUtil.getInstance().querySingleRow(DBTableName.LOGINS, `${cipher.id}_login`);
+          if (!row.id) { throw new Error('vault_cache_unavailable'); }
+          encryptedCipher.login.password = row.password as string | null;
+          encryptedCipher.login.totp = row.totp as string | null;
+          encryptedCipher.login.passwordRevisionDate = row.password_revision_date as string | null;
+        }
         break;
       case CipherItemType.CARD:
         encryptedCipher.card = await this.buildEncryptedCard(cipher.card);
+        if (encryptedCipher.card && cipher.viewPassword === false) {
+          const row = await DatabaseUtil.getInstance().querySingleRow(DBTableName.CARDS, `${cipher.id}_card`);
+          if (!row.id) { throw new Error('vault_cache_unavailable'); }
+          encryptedCipher.card.number = row.number as string | null;
+          encryptedCipher.card.code = row.code as string | null;
+        }
         break;
       case CipherItemType.IDENTITY:
         encryptedCipher.identity = await this.buildEncryptedIdentity(cipher.identity);
@@ -577,9 +640,12 @@ export class CipherDetailViewModel {
    */
   async deleteCipher(cipher: Cipher, isRealDelete: boolean): Promise<Cipher | null> {
     try {
+      await VaultOrganizationRepository.refreshAccess(cipher);
+      if (!canDeleteCipher(cipher)) { throw new Error('cipher_action_not_allowed'); }
       // 确认是否彻底删除
       if (isRealDelete) {
         await deleteCipher(cipher.id);
+        await VaultOrganizationRepository.refreshAccess(cipher);
         Logger.info('Cipher deleted successfully from server');
 
         // 从本地数据库删除
@@ -589,6 +655,7 @@ export class CipherDetailViewModel {
       }
 
       await moveCipherToRecycler(cipher.id);
+      await VaultOrganizationRepository.refreshAccess(cipher);
       const deletedDate = DeviceUtil.getISOTimestamp();
       await this.updateSoftDeletedCipherInLocalDatabase(cipher.id, deletedDate);
       cipher.deletedDate = deletedDate;
@@ -676,8 +743,11 @@ export class CipherDetailViewModel {
    */
   async restoreCipher(cipher: Cipher): Promise<Cipher> {
     try {
+      await VaultOrganizationRepository.refreshAccess(cipher);
+      if (!canRestoreCipher(cipher)) { throw new Error('cipher_action_not_allowed'); }
       // 调用 API 还原
       const restoredCipher = await restoreCipher(cipher.id);
+      await VaultOrganizationRepository.refreshAccess(cipher);
       Logger.info('Cipher restored successfully');
 
       await this.updateRestoredCipherInLocalDatabase(cipher.id, restoredCipher.revisionDate || null);

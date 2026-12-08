@@ -35,6 +35,7 @@ export interface Cipher {
   favorite: boolean; // 是否收藏
   edit: boolean; // 是否可编辑
   viewPassword?: boolean; // 是否可查看密码
+  permissions?: CipherPermissions; // 服务端计算的条目级权限
   folderId: string | null; // 文件夹ID
   organizationId: string | null; // 组织ID
   creationDate: string; // 创建时间
@@ -53,6 +54,7 @@ export interface Cipher {
   passport?: CipherPassport | null; // 护照（新版官方类型）
   fields?: CipherField[]; // 自定义字段
   collectionIds?: string[]; // 所属集合ID
+  collectionNames?: string[]; // 详情中解密的集合名称，空值表示名称不可用
   passwordHistory?: CipherPasswordHistory[] | null; // 密码历史
   attachments?: CipherAttachment[] | null; // 响应中的附件
   attachments2?: Record<string, CipherAttachmentRequest> | null; // 官方请求中的附件映射
@@ -315,11 +317,43 @@ export interface CreateCipherInOrganizationRequest {
   CollectionIds: string[];
 }
 
+/** 删除和恢复可以独立于内容编辑授权。 */
+export interface CipherPermissions {
+  delete?: boolean;
+  restore?: boolean;
+}
+
+/** 当前成员可见的组织及其封装密钥。 */
+export interface VaultOrganization {
+  id: string;
+  name: string;
+  key?: string | null;
+  enabled?: boolean;
+  status?: number;
+  limitItemDeletion?: boolean;
+}
+
+/** 集合名称使用所属组织的密钥加密。 */
+export interface VaultCollection {
+  id: string;
+  organizationId: string;
+  name: string;
+  readOnly?: boolean;
+  hidePasswords?: boolean;
+  manage?: boolean;
+}
+
+/** 密码库同步中的账户与组织信息。 */
+export interface VaultOrganizationProfile {
+  organizations?: VaultOrganization[] | null;
+  organizationsNew?: VaultOrganization[] | null;
+}
+
 export interface VaultSyncResponse {
   folders?: VaultFolder[] | null;
-  collections?: Object[] | null;
-  profile?: Object | null;
-  Profile?: Object | null;
+  collections?: VaultCollection[] | null;
+  profile?: VaultOrganizationProfile | null;
+  Profile?: VaultOrganizationProfile | null;
   ciphers?: Cipher[] | null;
   policies?: Object[] | null;
   policiesNew?: Object[] | null;

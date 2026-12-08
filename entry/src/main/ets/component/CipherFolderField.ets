@@ -3,6 +3,7 @@ import { FolderRepository } from '../utils/FolderRepository';
 import { FolderPicker } from './FolderPicker';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { AppErrorDialog } from '../utils/AppErrorDialog';
+import { CIPHER_DETAIL_VIEW_ROW_HEIGHT } from '../utils/Constants';
 
 /** 各类型密码项共用的文件夹字段，异步选项不进入表单修改快照。 */
 @Component
@@ -81,7 +82,8 @@ export struct CipherFolderField {
         Column() {
           this.folderValue()
         }.layoutWeight(1).margin({ left: this.editable ? 16 : 0, right: this.editable ? 16 : 0 })
-      }.width('100%').padding({ top: 8, bottom: 8 })
+      }.width('100%').constraintSize({ minHeight: this.editable ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
+        .padding({ top: 8, bottom: 8 })
     }
   }
 }

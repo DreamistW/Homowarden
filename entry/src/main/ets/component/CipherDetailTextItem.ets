@@ -4,6 +4,7 @@ import { AppToast } from '../utils/AppToast';
 import { Logger } from '@nzy/logger';
 import { common, Want } from '@kit.AbilityKit';
 import { AdaptiveIconButton } from './AdaptiveButton';
+import { CIPHER_DETAIL_VIEW_ROW_HEIGHT } from '../utils/Constants';
 
 @Component
 export struct CipherDetailTextItem {
@@ -21,6 +22,8 @@ export struct CipherDetailTextItem {
   @Prop placeholder: ResourceStr = '••••••••';
   // 是否编辑模式
   @Prop isEditable: boolean = false;
+  // 权限受限时用提示代替字段值；编辑模式仍绘制禁用输入框。
+  @Prop unavailableText: ResourceStr | undefined = undefined;
   // 是否只能输入数字
   @Prop isNumberOnly: boolean = false;
   // 是否链接
@@ -35,7 +38,20 @@ export struct CipherDetailTextItem {
         .fontColor($r('app.color.cipher_label_foreground'))
         .width(112)
 
-      if (this.isEditable) {
+      if (this.unavailableText !== undefined && this.isEditable) {
+        TextInput({ text: '', placeholder: this.unavailableText })
+          .accessibilityText(this.getAccessibilityLabel())
+          .fontSize(14)
+          .layoutWeight(1)
+          .margin({ left: 16, right: 16 })
+          .enabled(false)
+          .opacity(0.6)
+      } else if (this.unavailableText !== undefined) {
+        Text(this.unavailableText)
+          .fontSize(14)
+          .fontColor($r('app.color.cipher_label_foreground'))
+          .layoutWeight(1)
+      } else if (this.isEditable) {
         TextInput({ text: this.content })
           .accessibilityText(this.getAccessibilityLabel())
           .fontSize(14)
@@ -72,7 +88,7 @@ export struct CipherDetailTextItem {
           .layoutWeight(1)
       }
 
-      if (this.showHideButton && !this.isEditable && this.content) {
+      if (this.unavailableText === undefined && this.showHideButton && !this.isEditable && this.content) {
         if (this.showContent) {
           AdaptiveIconButton({
             icon: $r('app.media.icon_show'),
@@ -104,7 +120,7 @@ export struct CipherDetailTextItem {
         }
       }
 
-      if (this.showCopyButton && !this.isEditable && this.content) {
+      if (this.unavailableText === undefined && this.showCopyButton && !this.isEditable && this.content) {
         AdaptiveIconButton({
           icon: $r('app.media.icon_copy'),
           accessibilityLabel: $r('app.string.common_copy'),
@@ -120,7 +136,7 @@ export struct CipherDetailTextItem {
         })
       }
 
-      if (this.isUri && !this.isEditable) {
+      if (this.unavailableText === undefined && this.isUri && !this.isEditable) {
         AdaptiveIconButton({
           icon: $r('app.media.icon_jump'),
           accessibilityLabel: $r('app.string.accessibility_open_website'),
@@ -137,6 +153,7 @@ export struct CipherDetailTextItem {
       }
     }
     .width('100%')
+    .constraintSize({ minHeight: this.isEditable ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
     .padding({ top: 8, bottom: 8 })
   }
 

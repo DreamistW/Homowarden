@@ -1,7 +1,8 @@
 import { getAllCiphers, VaultSyncProgress } from '../network/CipherApi';
 import { ALL_FOLDERS, FolderView, FolderOption, VaultFolder } from '../model/FolderModels';
 import { FolderRepository } from '../utils/FolderRepository';
-import { Cipher, CipherDisplayNameKind, CipherDisplaySubtitleKind } from '../model/CipherModels';
+import { Cipher, CipherDisplayNameKind, CipherDisplaySubtitleKind, VaultSyncResponse } from '../model/CipherModels';
+import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import { Logger } from '@nzy/logger';
 import {
   CipherItemType,
@@ -10,6 +11,7 @@ import {
   FilterType,
   KDF_PARAM_KEY,
   MASTER_KEY,
+  PRIVATE_KEY,
   USER_KEY
 } from '../utils/Constants';
 import { relationalStore } from '@kit.ArkData';
@@ -66,6 +68,7 @@ export class VaultViewModel {
   // 所有密码项
   allCiphers: Cipher[] = [];
   folders: FolderView[] = [];
+  private organizationOptions: FolderOption[] = [];
   // 筛选后的密码项
   filteredCiphers: Cipher[] = [];
   // 加载状态
@@ -313,7 +316,7 @@ export class VaultViewModel {
         result = 'stale';
         return false;
       }
-      const writePromise = this.replaceVaultDatabase(response.ciphers, generation, owner, response.folders, allowEmpty);
+      const writePromise = this.replaceVaultDatabase(response, generation, owner, allowEmpty);
       VaultViewModel.activeDatabaseWritePromise = writePromise;
       try {
         lastSuccessfulSyncAt = await writePromise;
@@ -379,8 +382,11 @@ export class VaultViewModel {
   }
 
   /** 将已通过解密校验的快照与同步状态作为一个事务提交。 */
-  private async replaceVaultDatabase(ciphers: Cipher[], generation: number, owner: string,
-    folders: VaultFolder[] | null | undefined, allowEmpty: boolean): Promise<number> {
+  private async replaceVaultDatabase(snapshot: VaultSyncResponse, generation: number, owner: string,
+    allowEmpty: boolean): Promise<number> {
+    const confirmed = new Set<string>(VaultOrganizationRepository.confirmedOrganizations(snapshot).map(org => org.id));
+    const ciphers = (snapshot.ciphers ?? []).filter(cipher => !cipher.organizationId || confirmed.has(cipher.organizationId));
+    const folders = snapshot.folders;
     await DatabaseUtil.getInstance().beginTransaction();
     try {
       if (!VaultViewModel.canApplySync(generation, owner)) {
@@ -389,7 +395,7 @@ export class VaultViewModel {
       const previous = await DatabaseUtil.getInstance().readVaultSyncMetadata();
       const clearsFolders = folders?.length === 0 || (folders == null && previous?.owner !== owner);
       // 空快照清除同一账户或尚未确认归属的条目、文件夹前，需要用户确认。
-      if (ciphers.length === 0 && !allowEmpty && (!previous || previous.owner === owner)) {
+      if (snapshot.ciphers?.length === 0 && !allowEmpty && (!previous || previous.owner === owner)) {
         const hasItems = (await DatabaseUtil.getInstance().queryAllData(DBTableName.MAIN)).length > 0;
         if (hasItems || (clearsFolders &&
           (await DatabaseUtil.getInstance().queryAllData(DBTableName.FOLDERS)).length > 0)) {
@@ -418,6 +424,7 @@ export class VaultViewModel {
         }
         await DatabaseUtil.getInstance().saveCipherToDatabase(cipher);
       }
+      await VaultOrganizationRepository.replace(snapshot);
       if (!VaultViewModel.canApplySync(generation, owner)) {
         throw new Error('vault_sync_session_stale');
       }
@@ -427,6 +434,7 @@ export class VaultViewModel {
         throw new Error('vault_sync_session_stale');
       }
       await DatabaseUtil.getInstance().commitTransaction();
+      AppStorage.setOrCreate<number>('vaultAccessRevision', VaultOrganizationRepository.accessRevision() + 1);
       return lastSuccessfulSyncAt;
     } catch (error) {
       try {
@@ -571,12 +579,14 @@ export class VaultViewModel {
     if (pendingWrite) {
       try { await pendingWrite; } catch (_) { /* 写入回滚后仍可读取原快照。 */ }
     }
+    const accessRevision = VaultOrganizationRepository.accessRevision();
     const metadata = await DatabaseUtil.getInstance().readVaultSyncMetadata();
     run.cacheOwnerStatus = metadata ? (metadata.owner === session.owner ? 'match' : 'mismatch') : 'unknown';
     if (metadata?.owner === session.owner) {
       run.lastSuccessfulSyncAt = metadata.lastSuccessfulSyncAt;
     }
     const isCurrent = (): boolean => run.sessionRevision === VaultViewModel.getSessionRevision() &&
+      accessRevision === VaultOrganizationRepository.accessRevision() &&
       (!shouldApplyResult || shouldApplyResult());
 
     run.phase = 'user_wrap';
@@ -599,7 +609,18 @@ export class VaultViewModel {
     const cards = this.buildRowsByCipherId(await database.queryAllData(DBTableName.CARDS));
     const identities = this.buildRowsByCipherId(await database.queryAllData(DBTableName.IDENTITIES));
     run.phase = 'item_decryption';
-    const ciphers = await this.buildCiphersFromData(cipherRows, keys, logins, cards, identities, run.counts, symmetricKey);
+    const orgRows = metadata ? await database.queryAllData(DBTableName.ORGANIZATIONS) : [];
+    const organizationKeys = await VaultOrganizationRepository.unlock(orgRows, symmetricKey,
+      session.values[PRIVATE_KEY] ?? '');
+    const accessRows = new Map<string, relationalStore.ValuesBucket>();
+    if (metadata) {
+      for (const row of await database.queryAllData(DBTableName.CIPHER_ACCESS)) {
+        accessRows.set(row.id as string, row);
+      }
+    }
+    const ciphers = await this.buildCiphersFromData(cipherRows, keys, logins, cards, identities, run.counts, symmetricKey,
+      organizationKeys, accessRows);
+    const organizationOptions = metadata ? await this.loadOrganizationOptions(orgRows, organizationKeys) : [];
     if (!isCurrent()) {
       run.result = 'stale';
       return;
@@ -618,15 +639,19 @@ export class VaultViewModel {
       }
       return;
     }
-    this.applyLoadedVault(ciphers, folders, symmetricKey);
+    const knownOrganizations = new Set<string>(orgRows.map(row => row.id as string));
+    this.applyLoadedVault(ciphers.filter(cipher => !cipher.organizationId || knownOrganizations.has(cipher.organizationId)),
+      folders, symmetricKey, organizationOptions);
     Logger.info('Loaded ' + ciphers.length + ' ciphers from database');
   }
 
   /** 将已验证归属的一批数据同时更新到视图。 */
-  private applyLoadedVault(ciphers: Cipher[], folders: FolderView[], symmetricKey: string): void {
+  private applyLoadedVault(ciphers: Cipher[], folders: FolderView[], symmetricKey: string,
+    organizationOptions: FolderOption[] = []): void {
     this.symmetricKey = symmetricKey;
     this.allCiphers = ciphers;
     this.folders = folders;
+    this.organizationOptions = organizationOptions;
     this.filteredCiphers = ciphers.filter(cipher => cipher.deletedDate == null);
     this.stats = this.getCipherTypeStatsFromCiphers(ciphers);
     this.buildFilterOptions();
@@ -682,7 +707,8 @@ export class VaultViewModel {
     cipherKeysById: Map<string, relationalStore.ValuesBucket>,
     loginsById: Map<string, relationalStore.ValuesBucket>, cardsById: Map<string, relationalStore.ValuesBucket>,
     identitiesById: Map<string, relationalStore.ValuesBucket>, counts: VaultLoadCounts,
-    symmetricKey: string): Promise<Cipher[]> {
+    symmetricKey: string, organizationKeys: Map<string, string>,
+    accessRows: Map<string, relationalStore.ValuesBucket>): Promise<Cipher[]> {
     const ciphers: Cipher[] = [];
     const batchSize: number = 16;
     for (let start: number = 0; start < ciphersData.length; start += batchSize) {
@@ -691,7 +717,7 @@ export class VaultViewModel {
       const batchCiphers: Cipher[] = await Promise.all(batchData.map(
         async (cipherData: relationalStore.ValuesBucket): Promise<Cipher> => {
           return await this.buildCipherFromData(cipherData, cipherKeysById, loginsById, cardsById, identitiesById,
-            counts, symmetricKey);
+            counts, symmetricKey, organizationKeys, accessRows);
         }
       ));
       ciphers.push(...batchCiphers);
@@ -717,7 +743,8 @@ export class VaultViewModel {
     cipherKeysById: Map<string, relationalStore.ValuesBucket>,
     loginsById: Map<string, relationalStore.ValuesBucket>, cardsById: Map<string, relationalStore.ValuesBucket>,
     identitiesById: Map<string, relationalStore.ValuesBucket>, counts: VaultLoadCounts,
-    symmetricKey: string): Promise<Cipher> {
+    symmetricKey: string, organizationKeys: Map<string, string>,
+    accessRows: Map<string, relationalStore.ValuesBucket>): Promise<Cipher> {
       const rawRevisionDate = cipherData.revision_date as string;
       const cipherId = cipherData.id as string;
       const keyData = cipherKeysById.get(cipherId);
@@ -743,16 +770,18 @@ export class VaultViewModel {
         secureNote: null,
         card: null
       };
+      VaultOrganizationRepository.applyAccess(cipher, accessRows.get(cipherId));
+      // 详情可以显示受限提示，是否可读取验证码仍由 viewPassword 决定。
       cipher.hasTotp = cipher.type === CipherItemType.LOGIN &&
         loginData?.totp !== null && loginData?.totp !== undefined && loginData.totp.toString().length > 0;
       cipher.displayNameKind = CipherDisplayNameKind.USER_VALUE;
       cipher.displaySubtitleKind = CipherDisplaySubtitleKind.USER_VALUE;
       VaultDiagnostics.recordCipherInput(counts, cipher);
-      // 当前版本缺少组织密钥，保留不可用占位，且不计为个人条目解密失败。
-      if (!cipher.organizationId) {
+      const baseKey = cipher.organizationId ? organizationKeys.get(cipher.organizationId) : symmetricKey;
+      if (baseKey) {
         let decryptPhase = 'item_wrap';
         try {
-          const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, symmetricKey);
+          const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
           decryptPhase = 'fields';
           cipher.name = await CryptoUtil.decryptField(cipher.name, cipherKey);
           cipher.subtitle = await this.getSubtitle(cipher, cipherKey, loginsById, cardsById, identitiesById);
@@ -772,6 +801,9 @@ export class VaultViewModel {
       cipher.displaySubtitleKind = CipherDisplaySubtitleKind.DECRYPTION_FAILED;
       cipher.notes = null;
       cipher.edit = false;
+      if (cipher.organizationId) {
+        cipher.permissions = { delete: false, restore: false };
+      }
       return cipher;
   }
 
@@ -826,7 +858,7 @@ export class VaultViewModel {
     let filtered = this.getCiphersInScope(type);
     // 文件夹与类型、收藏、回收站及搜索取交集；空字符串仅匹配真正的无文件夹。
     if (folderId !== ALL_FOLDERS) {
-      filtered = filtered.filter(cipher => (cipher.folderId || '') === folderId);
+      filtered = filtered.filter(cipher => this.matchesLocation(cipher, folderId));
     }
 
     // 按搜索文本筛选
@@ -861,24 +893,75 @@ export class VaultViewModel {
   buildFolderOptions(type: FilterType): FolderOption[] {
     const scope = this.getCiphersInScope(type);
     const counts = new Map<string, number>();
+    const organizationCounts = new Map<string, number>();
     for (const cipher of scope) {
       const id = cipher.folderId || '';
       counts.set(id, (counts.get(id) || 0) + 1);
+      if (cipher.organizationId) {
+        const organization = ORGANIZATION_SCOPE + cipher.organizationId;
+        organizationCounts.set(organization, (organizationCounts.get(organization) ?? 0) + 1);
+        for (const collectionId of new Set<string>(cipher.collectionIds ?? [])) {
+          const collection = COLLECTION_SCOPE + collectionId;
+          organizationCounts.set(collection, (organizationCounts.get(collection) ?? 0) + 1);
+        }
+      }
     }
     const options: FolderOption[] = [
-      { value: ALL_FOLDERS, text: $r('app.string.folder_all'), count: scope.length },
-      { value: '', text: $r('app.string.folder_none'), count: counts.get('') || 0 }
+      { value: ALL_FOLDERS, text: $r('app.string.vault_scope_all'), count: scope.length },
+      { value: '', text: $r('app.string.folder_none'), count: counts.get('') || 0, group: $r('app.string.folder_title') }
     ];
     for (const folder of FolderRepository.options(this.folders)) {
       options.push({ value: folder.value, text: folder.text, count: counts.get(folder.value) || 0,
-        manageable: folder.manageable, editableName: folder.editableName });
+        manageable: folder.manageable, editableName: folder.editableName, group: $r('app.string.folder_title') });
       counts.delete(folder.value);
     }
     // 仍被条目引用的未知目录可查看，不将它们归入“无文件夹”。
     for (const id of counts.keys()) {
       if (id !== '') {
-        options.push({ value: id, text: $r('app.string.folder_unavailable'), count: counts.get(id) || 0 });
+        options.push({ value: id, text: $r('app.string.folder_unavailable'), count: counts.get(id) || 0,
+          group: $r('app.string.folder_title') });
       }
+    }
+    for (const option of this.organizationOptions) {
+      options.push({ value: option.value, text: option.text, group: option.group,
+        count: organizationCounts.get(option.value) ?? 0 });
+    }
+    return options;
+  }
+
+  /** 组织按归属匹配，集合按多值成员关系匹配。 */
+  private matchesLocation(cipher: Cipher, value: string): boolean {
+    if (value.startsWith(ORGANIZATION_SCOPE)) {
+      return cipher.organizationId === value.slice(ORGANIZATION_SCOPE.length);
+    }
+    if (value.startsWith(COLLECTION_SCOPE)) {
+      return cipher.collectionIds?.includes(value.slice(COLLECTION_SCOPE.length)) ?? false;
+    }
+    return (cipher.folderId || '') === value;
+  }
+
+  /** 集合名称解密失败仍保留可选范围，显示所属组织以区分重名。 */
+  private async loadOrganizationOptions(orgRows: relationalStore.ValuesBucket[],
+    keys: Map<string, string>): Promise<FolderOption[]> {
+    const options: FolderOption[] = [];
+    const names = new Map<string, string>();
+    for (const row of orgRows) {
+      const id = row.id as string;
+      const name = row.name as string;
+      names.set(id, name);
+      options.push({ value: ORGANIZATION_SCOPE + id, text: name, group: $r('app.string.vault_scope_organizations') });
+    }
+    for (const row of await DatabaseUtil.getInstance().queryAllData(DBTableName.COLLECTIONS)) {
+      const orgId = row.organization_id as string;
+      const orgName = names.get(orgId);
+      if (!orgName) { continue; }
+      const key = keys.get(orgId);
+      let name = '';
+      if (key) {
+        try { name = await CryptoUtil.decryptField(row.name as string, key); } catch (_) { /* 不可用时保留筛选。 */ }
+      }
+      options.push({ value: COLLECTION_SCOPE + (row.id as string), group: $r('app.string.vault_scope_collections'),
+        text: name ? `${orgName} / ${name}` : $r('app.string.vault_scope_collection_unavailable', orgName) });
     }
     return options;
   }
@@ -1014,6 +1097,7 @@ export class VaultViewModel {
       favorite: cipher.favorite,
       edit: cipher.edit,
       viewPassword: cipher.viewPassword,
+      permissions: cipher.permissions,
       folderId: cipher.folderId,
       organizationId: cipher.organizationId,
       creationDate: cipher.creationDate,
@@ -1097,7 +1181,7 @@ export class VaultViewModel {
         const username = await CryptoUtil.decryptField(encUsername as string, cipherKey);
         return username;
       }
-    } else if (cipher.type == CipherItemType.CARD) {
+    } else if (cipher.type == CipherItemType.CARD && cipher.viewPassword !== false) {
       const cardRow = cardsById.get(cipher.id);
       const encCardNumber = cardRow ? cardRow.number : '';
       if (encCardNumber && encCardNumber.toString().length > 5) {

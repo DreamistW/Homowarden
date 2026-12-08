@@ -22,7 +22,6 @@ import { CryptoUtil } from '../utils/CryptoUtil';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
-import { GENERATOR_HISTORY_TABLE, GeneratorDatabaseUtil } from '../utils/GeneratorDatabaseUtil';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { FormFactorUtil } from '../utils/FormFactorUtil';
 import { QuickEntryManager } from '../utils/QuickEntryManager';
@@ -177,12 +176,7 @@ export struct UnlockPage {
       cleanupErrors.push(`${error}`);
       Logger.error(`Failed to prepare vault for logout: ${error}`);
     }
-    try {
-      await GeneratorDatabaseUtil.getInstance().deleteAllData(GENERATOR_HISTORY_TABLE);
-    } catch (error) {
-      cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to clear generator history during logout: ${error}`);
-    }
+    // 锁定页的注销同样只清除账户密码库和登录凭据。
     try {
       await DatabaseUtil.getInstance().clearVaultData();
     } catch (error) {

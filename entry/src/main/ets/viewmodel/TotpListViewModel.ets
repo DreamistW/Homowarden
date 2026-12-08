@@ -3,11 +3,12 @@ import { Cipher, CipherLogin } from '../model/CipherModels';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { CredentialStore } from '../utils/CredentialStore';
-import { CipherItemType, DBTableName, EMAIL_KEY, KDF_PARAM_KEY, MASTER_KEY } from '../utils/Constants';
+import { CipherItemType, DBTableName, EMAIL_KEY, KDF_PARAM_KEY, MASTER_KEY, PRIVATE_KEY } from '../utils/Constants';
 import { CryptoUtil } from '../utils/CryptoUtil';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
 import { AppText, AppTextKey } from '../localization/AppText';
 import { relationalStore } from '@kit.ArkData';
+import { VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 
 /**
  * 解密包含 TOTP 的登录项，并在查看详情前重新验证主密码
@@ -33,7 +34,9 @@ export class TotpListViewModel {
    *    绝大多数没有 TOTP 的登录项完全跳过 cipher key / username 的解密
    * 3) 仅对确有 TOTP 密文的少量登录项并发解密；单条失败不阻塞其余项
    */
-  async loadLogins(): Promise<void> {
+  async loadLogins(): Promise<boolean> {
+    const accessRevision = VaultOrganizationRepository.accessRevision();
+    const session = CredentialStore.sessionSync();
     const loginRows: relationalStore.ValuesBucket[] =
       DatabaseUtil.getInstance().queryAllRowsSync(DBTableName.LOGINS, ['cipher_id', 'username', 'totp']);
     const loginRowByCipherId: Map<string, relationalStore.ValuesBucket> = new Map();
@@ -44,22 +47,27 @@ export class TotpListViewModel {
       }
     }
 
-    const loginCiphers: Cipher[] =
-      this.allCiphers.filter(cipher => cipher.type === CipherItemType.LOGIN);
+    const loginCiphers: Cipher[] = this.allCiphers.filter(cipher => cipher.type === CipherItemType.LOGIN &&
+      cipher.viewPassword !== false).map(cipher => JSON.parse(JSON.stringify(cipher)) as Cipher);
     const emptyLogin: CipherLogin = {
       username: '', totp: '', password: null, passwordRevisionDate: null, uris: []
     };
     const ciphersWithTotp: Cipher[] = [];
     for (const cipher of loginCiphers) {
+      cipher.login = emptyLogin;
       const row = loginRowByCipherId.get(cipher.id);
       const encTotp = row ? (row.totp as string) : '';
       if (encTotp && encTotp.length > 0) {
         ciphersWithTotp.push(cipher);
-      } else {
-        cipher.login = emptyLogin;
       }
     }
 
+    // 同一批组织登录项共用一次 RSA 解封，且逐条重验密码查看权限。
+    const organizationIds = new Set<string>(ciphersWithTotp.map(cipher => cipher.organizationId ?? ''));
+    const organizationKeys = organizationIds.size > (organizationIds.has('') ? 1 : 0) ?
+      await VaultOrganizationRepository.unlock((await DatabaseUtil.getInstance().queryAllData(DBTableName.ORGANIZATIONS))
+        .filter(row => organizationIds.has(row.id as string)), this.symmetricKey, session.values[PRIVATE_KEY] ?? '') :
+      new Map<string, string>();
     await Promise.all(ciphersWithTotp.map(async (cipher) => {
       const row = loginRowByCipherId.get(cipher.id);
       if (!row) {
@@ -69,7 +77,10 @@ export class TotpListViewModel {
       const encTotp = row.totp as string;
       const encUsername = row.username as string;
       try {
-        const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, this.symmetricKey);
+        await VaultOrganizationRepository.refreshAccess(cipher);
+        const baseKey = cipher.organizationId ? organizationKeys.get(cipher.organizationId) : this.symmetricKey;
+        if (!baseKey || cipher.viewPassword === false) { return; }
+        const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
         const totp = await CryptoUtil.decryptField(encTotp, cipherKey);
         let username: string = '';
         if (totp && totp.length > 0 && encUsername && encUsername.length > 0) {
@@ -84,8 +95,11 @@ export class TotpListViewModel {
       }
     }));
 
+    if (accessRevision !== VaultOrganizationRepository.accessRevision() ||
+      session.owner !== CredentialStore.sessionSync().owner) { return false; }
     this.totpCiphers = loginCiphers.filter(cipher => !!cipher.login?.totp);
     this.filterCiphers('');
+    return true;
   }
 
   /** 仅匹配 TOTP 列表展示的名称和用户名，每次从完整列表筛选 */

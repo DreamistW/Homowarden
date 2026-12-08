@@ -1,5 +1,6 @@
 import { Cipher, CipherDisplayNameKind, CipherDisplaySubtitleKind } from '../model/CipherModels';
 import { CipherItemType } from '../utils/Constants';
+import { canDeleteCipher } from '../utils/VaultOrganizationRepository';
 
 /** 为危险操作标记文字样式，供右键和更多菜单共用。 */
 interface CipherMenuItem extends MenuElement {
@@ -83,11 +84,13 @@ export struct CipherItem {
     const items: CipherMenuItem[] = [];
     if (this.cipher.type === CipherItemType.LOGIN) {
       this.addCopyMenuItem(items, $r('app.string.vault_copy_username'), CipherCopyField.USERNAME);
-      this.addCopyMenuItem(items, $r('app.string.vault_copy_password'), CipherCopyField.PASSWORD);
-      if (this.cipher.hasTotp) {
-        this.addCopyMenuItem(items, $r('app.string.vault_copy_totp'), CipherCopyField.TOTP);
+      if (this.cipher.viewPassword !== false) {
+        this.addCopyMenuItem(items, $r('app.string.vault_copy_password'), CipherCopyField.PASSWORD);
+        if (this.cipher.hasTotp) {
+          this.addCopyMenuItem(items, $r('app.string.vault_copy_totp'), CipherCopyField.TOTP);
+        }
       }
-    } else if (this.cipher.type === CipherItemType.CARD) {
+    } else if (this.cipher.type === CipherItemType.CARD && this.cipher.viewPassword !== false) {
       this.addCopyMenuItem(items, $r('app.string.vault_copy_card_number'), CipherCopyField.CARD_NUMBER);
       this.addCopyMenuItem(items, $r('app.string.vault_copy_security_code'), CipherCopyField.SECURITY_CODE);
     } else if (this.cipher.type === CipherItemType.IDENTITY) {
@@ -112,11 +115,9 @@ export struct CipherItem {
         action: () => this.onOpenUrl?.()
       });
     }
-    items.push({
-      value: $r('app.string.common_delete'),
-      destructive: true,
-      action: () => this.onDelete?.()
-    });
+    if (canDeleteCipher(this.cipher)) {
+      items.push({ value: $r('app.string.common_delete'), destructive: true, action: () => this.onDelete?.() });
+    }
     return items;
   }
 

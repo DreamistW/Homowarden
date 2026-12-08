@@ -4,6 +4,7 @@ import credentialStorageTest from './CredentialStorage.test';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
 import cipherCrudTest from './CipherCrud.test';
 import qrScannerTest from './QrScanner.test';
+import vaultOrganizationTest from './VaultOrganization.test';
 
 export default function testsuite() {
   if (abilityDelegatorRegistry.getArguments().parameters['-s liveCrud'] === 'true') {
@@ -14,4 +15,5 @@ export default function testsuite() {
   qrScannerTest();
   loginCompatibilityTest();
   credentialStorageTest();
+  vaultOrganizationTest();
 }
