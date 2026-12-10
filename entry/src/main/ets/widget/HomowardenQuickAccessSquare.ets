@@ -69,7 +69,7 @@ struct HomowardenQuickAccessSquare {
           .width('100%')
           .padding({ left: 12, right: 8, top: 10 })
 
-        Blank().layoutWeight(1.35)
+        Blank().layoutWeight(1)
 
         Column({ space: 6 }) {
           Row({ space: 6 }) {
@@ -85,8 +85,7 @@ struct HomowardenQuickAccessSquare {
         }
         .width('100%')
         .padding({ left: 14, right: 14 })
-
-        Blank().layoutWeight(0.45)
+        .margin({ bottom: 6 })
       }
       .width('100%')
       .height('100%')
