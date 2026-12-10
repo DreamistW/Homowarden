@@ -260,18 +260,12 @@ export struct SendListPage {
   sendRow(item: SendSummary) {
     Column() {
       Row({ space: 12 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          Image(item.type === SendType.FILE ? $r('app.media.icon_send_attachment') : $r('app.media.icon_cipher_note'))
-            .width(22)
-            .height(22)
-            .fillColor($r('app.color.send_text_secondary'))
-            .accessibilityText(item.type === SendType.FILE ? $r('app.string.send_filter_file') :
-              (item.type === SendType.TEXT ? $r('app.string.send_field_text') : $r('app.string.common_unknown')))
-        }
-        .width(40)
-        .height(40)
-        .borderRadius(12)
-        .backgroundColor($r('app.color.send_tile_background'))
+        Image(item.type === SendType.FILE ? $r('app.media.icon_send_attachment') : $r('app.media.icon_cipher_note'))
+          .width(28)
+          .height(28)
+          .objectFit(ImageFit.Contain)
+          .accessibilityText(item.type === SendType.FILE ? $r('app.string.send_filter_file') :
+            (item.type === SendType.TEXT ? $r('app.string.send_field_text') : $r('app.string.common_unknown')))
 
         Column({ space: 2 }) {
           Text(this.displayName(item))

@@ -11,6 +11,18 @@
       "updateEnabled": false,
       "defaultDimension": "2*4",
       "supportDimensions": ["2*4"]
+    },
+    {
+      "name": "HomowardenQuickAccessSquare",
+      "displayName": "$string:EntryAbility_label",
+      "description": "$string:EntryAbility_label",
+      "src": "./ets/widget/HomowardenQuickAccessSquare.ets",
+      "uiSyntax": "arkts",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": false,
+      "defaultDimension": "2*2",
+      "supportDimensions": ["2*2"]
     }
   ]
 }
