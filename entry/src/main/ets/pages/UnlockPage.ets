@@ -8,6 +8,7 @@ import { common } from '@kit.AbilityKit';
 import { DataPreferences } from '@abner/datastore';
 import {
   BIOMETRIC_AUTH,
+  BIOMETRIC_AUTO_UNLOCK,
   EMAIL_KEY,
   KDF_PARAM_KEY,
   MASTER_KEY,
@@ -37,13 +38,15 @@ export struct UnlockPage {
   private exitTime: number = 0;
   private masterPassword: string = "";
   @State private biometricEnabled: boolean = false;
+  @State private isBiometricAuthenticating: boolean = false;
   @State private isPasswordAuthenticating: boolean = false;
   @State private viewportHeight: number = 0;
   private isPc: boolean = FormFactorUtil.isPc();
   private unlockAttempt: number = 0;
+  private autoUnlockAttempted: boolean = false;
 
   aboutToAppear() {
-    this.biometricEnabled = DataPreferences.getInstance().getSync<number>(BIOMETRIC_AUTH) == 1;
+    this.biometricEnabled = DataPreferences.getInstance().getSync<number>(BIOMETRIC_AUTH, 0) === 1;
   }
 
   aboutToDisappear(): void {
@@ -98,7 +101,7 @@ export struct UnlockPage {
               fontSize: 18,
               contentPadding: 6,
               translucent: true,
-              buttonEnabled: !this.isPasswordAuthenticating,
+              buttonEnabled: !this.isPasswordAuthenticating && !this.isBiometricAuthenticating,
               onButtonClick: () => {
                 void this.handlePasswordAuth();
               }
@@ -113,6 +116,7 @@ export struct UnlockPage {
                 fontSize: 18,
                 contentPadding: 6,
                 translucent: true,
+                buttonEnabled: !this.isBiometricAuthenticating && !this.isPasswordAuthenticating,
                 onButtonClick: () => {
                   this.startBiometricAuth();
                 }
@@ -128,6 +132,7 @@ export struct UnlockPage {
               contentPadding: 6,
               translucent: true,
               translucentFontColor: $r('sys.color.warning'),
+              buttonEnabled: !this.isBiometricAuthenticating,
               onButtonClick: () => {
                 void this.logout();
               }
@@ -154,6 +159,9 @@ export struct UnlockPage {
     .onReady((ctx: NavDestinationContext) => {
       this.pathInfos = ctx.pathStack;
     })
+    .onShown(() => {
+      this.tryAutoUnlock();
+    })
     .hideBackButton(true).onBackPressed(() => {
       const currentTime = new Date().getTime();
       if (currentTime - this.exitTime < 2000) {
@@ -166,6 +174,17 @@ export struct UnlockPage {
       }
       return true;
     })
+  }
+
+  /** 每次进入锁定页只自动尝试一次，取消后可手动重试或输入主密码。 */
+  private tryAutoUnlock(): void {
+    if (this.autoUnlockAttempted || !this.biometricEnabled) {
+      return;
+    }
+    if (DataPreferences.getInstance().getSync<number>(BIOMETRIC_AUTO_UNLOCK, 0) === 1) {
+      this.autoUnlockAttempted = true;
+      this.startBiometricAuth(true);
+    }
   }
 
   private async logout(): Promise<void> {
@@ -208,7 +227,7 @@ export struct UnlockPage {
    * 使用保存的 KDF 参数重新派生主密钥，验证通过后按原页面栈恢复导航
    */
   private async handlePasswordAuth(): Promise<void> {
-    if (this.isPasswordAuthenticating) {
+    if (this.isPasswordAuthenticating || this.isBiometricAuthenticating) {
       return;
     }
     this.isPasswordAuthenticating = true;
@@ -304,7 +323,10 @@ export struct UnlockPage {
   }
 
   /** 使用一次性随机挑战发起系统级认证，成功后恢复被锁定前的页面栈。 */
-  startBiometricAuth() {
+  private startBiometricAuth(automatic: boolean = false): void {
+    if (!this.biometricEnabled || this.isBiometricAuthenticating || this.isPasswordAuthenticating) {
+      return;
+    }
     try {
       const session = CredentialStore.sessionSync();
       const attempt = ++this.unlockAttempt;
@@ -350,6 +372,7 @@ export struct UnlockPage {
           // 结果监听为一次性订阅，页面复用时不能残留旧回调
           userAuthInstance.off('result');
           if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
+            this.isBiometricAuthenticating = false;
             return;
           }
 
@@ -358,18 +381,26 @@ export struct UnlockPage {
               if (attempt === this.unlockAttempt && revision === VaultViewModel.getSessionRevision()) {
                 AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.unlock_verification_failed'));
               }
+            }).finally(() => {
+              this.isBiometricAuthenticating = false;
             });
           } else {
-            // 认证失败，显示提示
-            const error: LoginRequestError = { code: result.result };
-            AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.unlock_biometric_failed'));
+            this.isBiometricAuthenticating = false;
+            // 主动取消自动弹出的认证时，直接留在解锁页。
+            if (!automatic || (result.result !== userAuth.UserAuthResultCode.CANCELED &&
+              result.result !== userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET)) {
+              const error: LoginRequestError = { code: result.result };
+              AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.unlock_biometric_failed'));
+            }
           }
         }
       });
       Logger.info('auth on success');
+      this.isBiometricAuthenticating = true;
       userAuthInstance.start();
       Logger.info('auth start success');
     } catch (error) {
+      this.isBiometricAuthenticating = false;
       const err = error as BusinessError;
       Logger.error(`Failed to start biometric auth. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.unlock_biometric_start_failed'));

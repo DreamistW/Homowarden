@@ -74,6 +74,9 @@ export const SAVE_EMAIL = 'save_email';
 
 export const BIOMETRIC_AUTH = 'biometric_auth';
 
+// 生物识别已启用时，是否在解锁页显示后自动发起认证。
+export const BIOMETRIC_AUTO_UNLOCK = 'biometric_auto_unlock';
+
 export const NEED_RELOAD_CIPHERS = 'need_reload_ciphers';
 
 export const AUTO_LOCK_TIMEOUT = 'auto_lock';

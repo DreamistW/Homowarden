@@ -1047,6 +1047,10 @@
       "value": "开启后，可以使用锁屏密码、指纹或人脸解锁密码库"
     },
     {
+      "name": "settings_biometrics_auto_unlock",
+      "value": "默认使用生物识别解锁"
+    },
+    {
       "name": "settings_auto_lock",
       "value": "自动锁定"
     },

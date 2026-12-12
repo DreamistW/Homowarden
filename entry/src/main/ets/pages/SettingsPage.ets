@@ -5,6 +5,7 @@ import { DataPreferences } from '@abner/datastore/src/main/ets/preferences/DataP
 import {
   AutoLockTimeout,
   BIOMETRIC_AUTH,
+  BIOMETRIC_AUTO_UNLOCK,
   EMAIL_KEY,
   SERVER_ADDRESS_KEY,
   SERVER_BASE_URL_EU,
@@ -39,6 +40,9 @@ export struct SettingsPage {
   @Prop @Watch('handleActiveChanged') isActive: boolean = false;
   @State autoLockTimeoutSeconds: number = AutoLockTimeout.NEVER;
   @State biometricEnabled: boolean = false;
+  @State private biometricEnabling: boolean = false;
+  @State private biometricSaving: boolean = false;
+  @State private biometricAutoUnlock: boolean = false;
   @State screenCaptureProtectionEnabled: boolean = true;
   @State screenCaptureProtectionBusy: boolean = false;
   @State syncEnabled: boolean = true;
@@ -213,18 +217,16 @@ export struct SettingsPage {
 
                 Blank()
 
-                Toggle({ type: ToggleType.Switch, isOn: this.biometricEnabled })
+                Toggle({ type: ToggleType.Switch, isOn: this.biometricEnabled || this.biometricEnabling })
                   .selectedColor($r('app.color.brand_accent_color'))
                   .accessibilityText($r('app.string.settings_biometrics'))
+                  .enabled(!this.biometricEnabling && !this.biometricSaving)
                   .onChange((isOn: boolean) => {
                     if (isOn) {
-                      this.biometricEnabled = true;
                       // 打开开关时，先发起生物识别认证
                       this.startBiometricAuth();
                     } else {
-                      // 关闭开关时，直接更新状态
-                      this.biometricEnabled = false;
-                      this.updateBiometricAuthStatus(false);
+                      void this.saveBiometricSettings(false, false);
                     }
                   })
               }
@@ -235,6 +237,24 @@ export struct SettingsPage {
                 .fontSize(12)
                 .fontColor('#666666')
                 .alignSelf(ItemAlign.Start)
+
+              if (this.biometricEnabled) {
+                Row({ space: 12 }) {
+                  Text($r('app.string.settings_biometrics_auto_unlock'))
+                    .fontSize(16)
+                    .layoutWeight(1)
+
+                  Toggle({ type: ToggleType.Switch, isOn: this.biometricAutoUnlock })
+                    .selectedColor($r('app.color.brand_accent_color'))
+                    .accessibilityText($r('app.string.settings_biometrics_auto_unlock'))
+                    .enabled(!this.biometricSaving)
+                    .onChange((isOn: boolean) => {
+                      void this.saveBiometricSettings(this.biometricEnabled, isOn);
+                    })
+                }
+                .width('100%')
+                .padding({ top: 12, bottom: 4 })
+              }
 
               Row() {
                 Text($r('app.string.settings_auto_lock'))
@@ -519,20 +539,42 @@ export struct SettingsPage {
     }
   }
 
-  // 加载生物识别状态
+  // 旧版本没有自动解锁设置，缺省时保持关闭。
   loadBiometricAuthStatus() {
     try {
-      const status = DataPreferences.getInstance().getSync<number>(BIOMETRIC_AUTH);
-      this.biometricEnabled = status == 1;
+      const preferences = DataPreferences.getInstance();
+      this.biometricEnabled = preferences.getSync<number>(BIOMETRIC_AUTH, 0) === 1;
+      this.biometricAutoUnlock = this.biometricEnabled &&
+        preferences.getSync<number>(BIOMETRIC_AUTO_UNLOCK, 0) === 1;
     } catch (err) {
       Logger.error(`Failed to load biometric auth status. Error: ${JSON.stringify(err)}`);
       this.biometricEnabled = false;
+      this.biometricAutoUnlock = false;
     }
   }
 
-  // 更新生物识别状态
-  updateBiometricAuthStatus(status: boolean) {
-    DataPreferences.getInstance().putSync(BIOMETRIC_AUTH, status ? 1 : 0);
+  /** 保存生物识别设置；关闭时一并清除自动解锁选择。 */
+  private async saveBiometricSettings(enabled: boolean, autoUnlock: boolean): Promise<boolean> {
+    if (this.biometricSaving) {
+      return false;
+    }
+    this.biometricSaving = true;
+    try {
+      const preferences = DataPreferences.getInstance();
+      preferences.putSync(BIOMETRIC_AUTO_UNLOCK, enabled && autoUnlock ? 1 : 0);
+      if (enabled !== this.biometricEnabled) {
+        preferences.putSync(BIOMETRIC_AUTH, enabled ? 1 : 0);
+      }
+      // 两项写入后再刷盘，确保最后一次更改也被保存。
+      await preferences.flushPromise();
+      return true;
+    } catch (error) {
+      AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_save_failed'));
+      return false;
+    } finally {
+      this.loadBiometricAuthStatus();
+      this.biometricSaving = false;
+    }
   }
 
   loadScreenCaptureProtectionStatus() {
@@ -616,6 +658,11 @@ export struct SettingsPage {
    * 先完成一次系统认证，再持久化生物识别开关，防止未授权启用
    */
   startBiometricAuth() {
+    if (this.biometricEnabling) {
+      return;
+    }
+    this.biometricEnabling = true;
+    const revision = VaultViewModel.getSessionRevision();
     try {
       const rand = cryptoFramework.createRandom();
       const len: number = 16; // 生成 16 字节随机数
@@ -630,7 +677,7 @@ export struct SettingsPage {
       }
       if (!randData) {
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_biometric_start_failed'));
-        this.biometricEnabled = false;
+        this.biometricEnabling = false;
         return;
       }
 
@@ -658,15 +705,18 @@ export struct SettingsPage {
           Logger.info('Biometric authentication callback received');
           // 结果监听为一次性订阅，及时解除可避免后续认证重复回调当前页面
           userAuthInstance.off('result');
+          this.biometricEnabling = false;
+          if (revision !== VaultViewModel.getSessionRevision()) {
+            return;
+          }
 
           if (result.result === userAuth.UserAuthResultCode.SUCCESS) {
-            // 认证成功，更新状态
-            this.biometricEnabled = true;
-            this.updateBiometricAuthStatus(true);
-            AppToast.show(this.getUIContext(), $r('app.string.common_success'));
+            void this.saveBiometricSettings(true, false).then((saved: boolean) => {
+              if (saved && revision === VaultViewModel.getSessionRevision()) {
+                AppToast.show(this.getUIContext(), $r('app.string.common_success'));
+              }
+            });
           } else {
-            // 认证失败，关闭开关
-            this.biometricEnabled = false;
             const error: LoginRequestError = { code: result.result };
             AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.unlock_biometric_failed'));
           }
@@ -678,7 +728,7 @@ export struct SettingsPage {
     } catch (error) {
       const err = error as BusinessError;
       Logger.error(`Failed to start biometric auth. Error: ${JSON.stringify(err)}`);
-      this.biometricEnabled = false;
+      this.biometricEnabling = false;
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.unlock_biometric_start_failed'));
     }
   }

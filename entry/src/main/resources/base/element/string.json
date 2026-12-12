@@ -117,6 +117,7 @@
     {"name":"error_input_invalid","value":"Some fields are invalid. Check your input."},
     {"name":"anti_peep_face_required","value":"Set up facial recognition in system settings before enabling anti-peeping protection."},
     {"name":"anti_peep_failed","value":"Anti-peeping protection could not be enabled. Check the system settings."},
+    {"name":"settings_biometrics_auto_unlock","value":"Use biometrics to unlock by default"},
     {"name":"vault_background_sync_failed","value":"Background data sync failed. Please try syncing manually."},
     {"name":"vault_empty_confirmation_title","value":"Replace the local vault cache?"},
     {"name":"vault_empty_confirmation_message","value":"The server returned no items. Syncing may remove local items or folders"},

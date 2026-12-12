@@ -8,7 +8,7 @@ import { RefreshTokenResponse } from '../model/RefreshToken';
 import { QuickEntryManager } from './QuickEntryManager';
 import { CredentialStorageError, CredentialStorageFailure } from './CredentialStorageError';
 import {
-  AUTO_LOCK_TIMEOUT, BIOMETRIC_AUTH, EMAIL_KEY, LOGIN_STATUS_KEY,
+  AUTO_LOCK_TIMEOUT, BIOMETRIC_AUTH, BIOMETRIC_AUTO_UNLOCK, EMAIL_KEY, LOGIN_STATUS_KEY,
   SERVER_ADDRESS_KEY, SERVER_TYPE_KEY, ServerType,
   TWO_FACTOR_TOKEN_KEY
 } from './Constants';
@@ -199,7 +199,9 @@ export class CredentialStore {
     await QuickEntryManager.updateLoginState(false);
     try {
       DataPreferences.getInstance().putSync(BIOMETRIC_AUTH, 0);
+      DataPreferences.getInstance().putSync(BIOMETRIC_AUTO_UNLOCK, 0);
       DataPreferences.getInstance().putSync(AUTO_LOCK_TIMEOUT, 0);
+      await DataPreferences.getInstance().flushPromise();
     } catch (_) {
       Logger.warn('Logout preference reset failed; database credentials remain cleared');
     }

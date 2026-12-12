@@ -23,6 +23,7 @@ const zh = {
 };
 
 Object.assign(zh, {
+  "settings_biometrics_auto_unlock": "默认使用生物识别解锁",
   "storage_reason_key_missing": "本机凭据数据库仍存在，但找不到对应的加密密钥，无法打开。",
   "storage_reason_key_read": "系统密钥仓库无法读取凭据库密钥，请解锁设备后重试。",
   "storage_reason_key_invalid": "凭据库密钥已损坏，或其保护设置不兼容。",

@@ -33,6 +33,7 @@ struct Index {
   @State private repairMessage: ResourceStr = $r('app.string.storage_repair_message');
   @State private repairConfirmText: ResourceStr = $r('app.string.storage_repair_confirm');
   private isLogin: boolean = false;
+  private pageVisible: boolean = false;
   private observedWindowStage?: window.WindowStage;
   private readonly onWindowStageEvent = (data: window.WindowStageEventType): void => {
     this.showPrivacyMask = data === window.WindowStageEventType.PAUSED;
@@ -69,6 +70,7 @@ struct Index {
   }
 
   onPageShow(): void {
+    this.pageVisible = true;
     Logger.info('Index onPageShow');
     const windowStage = AppStorage.get('windowStage') as window.WindowStage | undefined;
     if (windowStage && this.observedWindowStage !== windowStage) {
@@ -88,6 +90,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.pageVisible = false;
     Logger.info('Index onPageHide');
   }
 
@@ -191,7 +194,8 @@ struct Index {
   private startAutoLockWatcher(): void {
     this.stopAutoLockWatcher();
     this.autoLockTimer = setInterval(() => {
-      if (VaultViewModel.isSessionActive() && AutoLockUtil.hasTimedOut()) {
+      // 后台超时由 onPageShow 检查，避免在后台显示解锁页并提前触发生物识别。
+      if (this.pageVisible && VaultViewModel.isSessionActive() && AutoLockUtil.hasTimedOut()) {
         this.lockVaultForTimeout();
       }
     }, 1000);
@@ -224,12 +228,16 @@ struct Index {
   }
 
   private lockVaultForTimeout(): void {
-    VaultViewModel.lockSession();
     const paths = this.pathInfos.getPathStack();
     const activePathName = paths.length > 0 ? paths[paths.length - 1].name : '';
     if (activePathName === EntryRouter.UnlockPage || activePathName === EntryRouter.LoginPage) {
+      // 系统认证界面关闭时可能再次触发 onPageShow，保留锁定页正在进行的认证。
+      if (VaultViewModel.isSessionActive()) {
+        VaultViewModel.lockSession();
+      }
       return;
     }
+    VaultViewModel.lockSession();
     this.pathInfos.pushPath({ name: EntryRouter.UnlockPage });
   }
 
