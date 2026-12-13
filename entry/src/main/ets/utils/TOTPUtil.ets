@@ -15,7 +15,8 @@ export interface OtpAuthResult {
  * 基于RFC 6238标准实现
  */
 export class TOTPUtil {
-  private static readonly TIME_STEP: number = 30; // 30秒
+  // 生成与列表倒计时使用相同的周期（秒）。
+  static readonly TIME_STEP: number = 30;
   private static readonly CODE_DIGITS: number = 6; // 6位验证码
   private static readonly BASE32_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 

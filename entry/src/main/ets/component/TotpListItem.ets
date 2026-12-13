@@ -4,7 +4,7 @@ import { Cipher } from '../model/CipherModels';
 import { TOTPUtil } from '../utils/TOTPUtil';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { Logger } from '@nzy/logger';
-import { AdaptiveIconButton } from './AdaptiveButton';
+import { CipherFormAction } from './CipherFormAction';
 
 /**
  * TOTP验证码列表项组件
@@ -13,65 +13,46 @@ import { AdaptiveIconButton } from './AdaptiveButton';
 @Component
 export struct TotpListItem {
   @Prop cipher: Cipher;
+  @Prop selected: boolean = false;
   @State currentCode: string = '--- ---';
-  @State remainingSeconds: number = 30;
-  @Prop currentTime: number = Date.now(); // 从父组件接收时间变化
-  private timerId: number = -1;
+  @State remainingSeconds: number = TOTPUtil.TIME_STEP;
+  @Prop @Watch('refreshTime') currentTime: number = Date.now();
+  private period: number = -1;
   onTap?: () => void;
 
-  async aboutToAppear() {
-    await this.updateCode();
-    // 定时器仅属于当前组件实例，组件销毁时由 aboutToDisappear 对称释放
-    this.startTimer();
+  aboutToAppear(): void {
+    this.refreshTime();
   }
 
   aboutToDisappear() {
-    this.stopTimer();
+    this.period = -1;
   }
 
   /**
    * 更新验证码和剩余时间
    */
-  private async updateCode() {
+  private async updateCode(period: number): Promise<void> {
     if (this.cipher.login?.totp) {
       try {
         const code = await TOTPUtil.generateTOTP(this.cipher.login.totp);
+        if (period !== this.period) { return; }
         // 格式化为 3+3 格式，便于阅读
         this.currentCode = `${code.substring(0, 3)} ${code.substring(3)}`;
         this.remainingSeconds = TOTPUtil.getRemainingSeconds();
       } catch (error) {
-        this.currentCode = '------';
+        if (period === this.period) { this.currentCode = '------'; }
       }
     }
   }
 
-  /**
-   * 启动定时器
-   */
-  private startTimer() {
-    // 每秒更新一次
-    this.timerId = setInterval(() => {
-      const newRemaining = TOTPUtil.getRemainingSeconds();
-
-      // 检测是否进入新的30秒周期
-      if (newRemaining > this.remainingSeconds || newRemaining === 30) {
-        // 新的周期，更新验证码
-        this.updateCode();
-      } else {
-        // 仅更新剩余时间
-        this.remainingSeconds = newRemaining;
-      }
-    }, 1000);
-  }
-
-  /**
-   * 停止定时器
-   */
-  private stopTimer() {
-    if (this.timerId !== -1) {
-      clearInterval(this.timerId);
-      this.timerId = -1;
-    }
+  /** 共用页签时钟，只在跨周期或重新显示时计算验证码。 */
+  private refreshTime(): void {
+    this.remainingSeconds = TOTPUtil.getRemainingSeconds();
+    const period = Math.floor(Date.now() / (1000 * TOTPUtil.TIME_STEP));
+    if (period === this.period) { return; }
+    this.period = period;
+    this.currentCode = '--- ---';
+    void this.updateCode(period);
   }
 
   /**
@@ -100,7 +81,11 @@ export struct TotpListItem {
   build() {
     Column() {
       // 第一行：名称和用户名
-      Row() {
+      Row({ space: 12 }) {
+        Stack() {
+          Image($r('app.media.icon_key')).width(20).height(20)
+            .fillColor($r('app.color.cipher_action_foreground')).accessibilityLevel('no')
+        }.width(36).height(36).borderRadius(10).backgroundColor($r('app.color.vault_icon_background'))
         Column() {
           Text(this.cipher.name)
             .fontSize(16)
@@ -111,7 +96,7 @@ export struct TotpListItem {
           if (this.cipher.login?.username) {
             Text(this.cipher.login.username)
               .fontSize(14)
-              .fontColor('#666666')
+              .fontColor($r('app.color.cipher_label_foreground'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .margin({ top: 4 })
@@ -128,51 +113,28 @@ export struct TotpListItem {
       })
 
       // 第二行：验证码和倒计时
-      Row() {
+      Row({ space: 12 }) {
         // 验证码
         Text(this.currentCode)
-          .fontSize(24)
-          .fontWeight(FontWeight.Bold)
-
-        Blank()
-
-        // 状态指示器和剩余时间
-        Row() {
-          Circle()
-            .width(8)
-            .height(8)
-            .foregroundColor(this.remainingSeconds > 5 ? Color.Green : Color.Red)
+          .fontSize(26).fontWeight(FontWeight.Bold).fontFamily('monospace')
+          .fontColor($r('app.color.cipher_action_foreground')).layoutWeight(1)
+          .minFontSize(16).maxFontSize(26).maxLines(1)
+        // 数字和进度环同步显示，临近过期时更换提示色。
+        Stack() {
+          Progress({ value: this.remainingSeconds, total: TOTPUtil.TIME_STEP, type: ProgressType.Ring })
+            .width(36).height(36).style({ strokeWidth: 3 })
+            .color(this.remainingSeconds > 5 ? $r('app.color.brand_accent_color') : $r('sys.color.alert'))
             .accessibilityLevel('no')
-
-          Text($r('app.string.totp_seconds', this.remainingSeconds))
-            .fontSize(14)
-            .fontColor('#666666')
-            .margin({ left: 4, right: 8 })
-
-          // 复制按钮
-          Column() {
-            AdaptiveIconButton({
-              icon: $r('app.media.icon_copy'),
-              accessibilityLabel: $r('app.string.accessibility_copy_totp'),
-              barWidth: 40,
-              barHeight: 40,
-              iconWidth: 20,
-              iconHeight: 20,
-              contentPadding: 6,
-              barBottomMargin: 0,
-              onButtonClick: () => {
-                this.copyCode();
-              }
-            })
-          }
-
-        }
+          Text(`${this.remainingSeconds}`).fontSize(13).fontWeight(FontWeight.Medium)
+        }.accessibilityGroup(true).accessibilityText($r('app.string.totp_seconds', this.remainingSeconds))
+        CipherFormAction({ label: $r('app.string.accessibility_copy_totp'), icon: $r('app.media.icon_copy'),
+          iconOnly: true, onAction: () => { void this.copyCode(); } })
       }
       .width('100%')
     }
     .width('100%')
     .padding(16)
-    .borderRadius(8)
-    .margin({ bottom: 8 })
+    .borderRadius(12)
+    .backgroundColor(this.selected ? $r('app.color.vault_selected_background') : $r('app.color.vault_detail_surface'))
   }
 }

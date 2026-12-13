@@ -1,6 +1,6 @@
 import { CipherField } from '../model/CipherModels';
 import { CipherFieldType } from '../utils/Constants';
-import { AdaptiveIconButton } from './AdaptiveButton';
+import { CipherFormAction } from './CipherFormAction';
 
 /**
  * 自定义字段编辑行
@@ -90,21 +90,8 @@ export struct CustomFieldEditItem {
       }
 
       // 删除按钮
-      AdaptiveIconButton({
-        icon: $r('app.media.icon_delete'),
-        accessibilityLabel: $r('app.string.accessibility_remove_field'),
-        barWidth: 36,
-        barHeight: 36,
-        iconWidth: 18,
-        iconHeight: 18,
-        contentPadding: 4,
-        barBottomMargin: 0,
-        onButtonClick: () => {
-          if (this.onRemove) {
-            this.onRemove();
-          }
-        }
-      })
+      CipherFormAction({ label: $r('app.string.accessibility_remove_field'), icon: $r('app.media.icon_delete'),
+        iconOnly: true, onAction: () => this.onRemove?.() })
     }
     .width('100%')
     .padding({ top: 8, bottom: 8 })

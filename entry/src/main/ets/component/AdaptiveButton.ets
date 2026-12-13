@@ -59,6 +59,8 @@ export struct AdaptiveIconButton {
   iconWidth: number = 20;
   iconHeight: number = 20;
   contentPadding: number = BUTTON_CONTENT_PADDING;
+  // 可单独收紧纵向包边，图标按钮宽度和实际热区保持不变。
+  @Prop verticalContentPadding: number = -1;
   barBottomMargin: number = BUTTON_CONTENT_PADDING;
   translucent: boolean = false;
   buttonBackgroundColor: ResourceColor = $r('app.color.button_background_color');
@@ -91,7 +93,8 @@ export struct AdaptiveIconButton {
       })
     }
     .width(getButtonContainerSize(this.barWidth, this.contentPadding))
-    .height(getButtonContainerHeight(this.barHeight, this.contentPadding, this.barBottomMargin))
+    .height(getButtonContainerHeight(this.barHeight,
+      this.verticalContentPadding < 0 ? this.contentPadding : this.verticalContentPadding, this.barBottomMargin))
   }
 }
 

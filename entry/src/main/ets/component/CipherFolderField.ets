@@ -3,7 +3,7 @@ import { FolderRepository } from '../utils/FolderRepository';
 import { FolderPicker } from './FolderPicker';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { AppErrorDialog } from '../utils/AppErrorDialog';
-import { CIPHER_DETAIL_VIEW_ROW_HEIGHT } from '../utils/Constants';
+import { CIPHER_DETAIL_VIEW_ROW_HEIGHT, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
 
 /** 各类型密码项共用的文件夹字段，异步选项不进入表单修改快照。 */
 @Component
@@ -15,6 +15,8 @@ export struct CipherFolderField {
   @Prop disabled: boolean = false;
   // 新建页使用上下排布；详情编辑页与名称行共用标签宽度和输入区边距。
   @Prop stackedLabel: boolean = false;
+  // 查看态末行由详情板块统一提供底部留白。
+  @Prop lastInSection: boolean = false;
   @State private options: FolderOption[] = [{ value: '', text: $r('app.string.folder_none') }];
   private mounted: boolean = false;
   private loadRevision: number = 0;
@@ -74,16 +76,19 @@ export struct CipherFolderField {
         Text($r('app.string.folder_title')).fontSize(14)
           .fontColor($r('app.color.cipher_label_foreground'))
         this.folderValue()
-      }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 8, bottom: 8 })
+      }.alignItems(HorizontalAlign.Start).width('100%')
+        .padding({ top: this.editable ? 8 : CIPHER_DETAIL_VIEW_ROW_PADDING,
+          bottom: this.editable ? 8 : this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
     } else {
       Row() {
         Text($r('app.string.folder_title')).fontSize(14)
           .fontColor($r('app.color.cipher_label_foreground')).width(112)
         Column() {
           this.folderValue()
-        }.layoutWeight(1).margin({ left: this.editable ? 16 : 0, right: this.editable ? 16 : 0 })
-      }.width('100%').constraintSize({ minHeight: this.editable ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
-        .padding({ top: 8, bottom: 8 })
+        }.layoutWeight(1)
+      }.width('100%').constraintSize({ minHeight: this.editable || this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
+        .padding({ top: this.editable ? 8 : CIPHER_DETAIL_VIEW_ROW_PADDING,
+          bottom: this.editable ? 8 : this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
     }
   }
 }

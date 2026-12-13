@@ -1,5 +1,5 @@
 import { getAllCiphers, VaultSyncProgress } from '../network/CipherApi';
-import { ALL_FOLDERS, FolderView, FolderOption, VaultFolder } from '../model/FolderModels';
+import { ALL_FOLDERS, FolderView, FolderOption, VaultFolder, VaultScopeGroup } from '../model/FolderModels';
 import { FolderRepository } from '../utils/FolderRepository';
 import { Cipher, CipherDisplayNameKind, CipherDisplaySubtitleKind, VaultSyncResponse } from '../model/CipherModels';
 import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
@@ -87,6 +87,16 @@ export class VaultViewModel {
   filterOptions: AppDropdownOption[] = [];
   // 对称密钥
   symmetricKey: string = '';
+
+  /** 布局重建复用已验证的列表数据，同步时机由列表页面决定。 */
+  restoreLoadedListState(source: VaultViewModel): void {
+    this.symmetricKey = source.symmetricKey;
+    this.allCiphers = source.allCiphers;
+    this.folders = source.folders;
+    this.organizationOptions = source.organizationOptions;
+    this.stats = source.stats;
+    this.filterOptions = source.filterOptions;
+  }
 
   /**
    * 加载所有密码项
@@ -916,18 +926,18 @@ export class VaultViewModel {
     }
     const options: FolderOption[] = [
       { value: ALL_FOLDERS, text: $r('app.string.vault_scope_all'), count: scope.length },
-      { value: '', text: $r('app.string.folder_none'), count: counts.get('') || 0, group: $r('app.string.folder_title') }
+      { value: '', text: $r('app.string.folder_none'), count: counts.get('') || 0, group: VaultScopeGroup.FOLDERS }
     ];
     for (const folder of FolderRepository.options(this.folders)) {
       options.push({ value: folder.value, text: folder.text, count: counts.get(folder.value) || 0,
-        manageable: folder.manageable, editableName: folder.editableName, group: $r('app.string.folder_title') });
+        manageable: folder.manageable, editableName: folder.editableName, group: VaultScopeGroup.FOLDERS });
       counts.delete(folder.value);
     }
     // 仍被条目引用的未知目录可查看，不将它们归入“无文件夹”。
     for (const id of counts.keys()) {
       if (id !== '') {
         options.push({ value: id, text: $r('app.string.folder_unavailable'), count: counts.get(id) || 0,
-          group: $r('app.string.folder_title') });
+          group: VaultScopeGroup.FOLDERS });
       }
     }
     for (const option of this.organizationOptions) {
@@ -957,7 +967,7 @@ export class VaultViewModel {
       const id = row.id as string;
       const name = row.name as string;
       names.set(id, name);
-      options.push({ value: ORGANIZATION_SCOPE + id, text: name, group: $r('app.string.vault_scope_organizations') });
+      options.push({ value: ORGANIZATION_SCOPE + id, text: name, group: VaultScopeGroup.ORGANIZATIONS });
     }
     for (const row of await DatabaseUtil.getInstance().queryAllData(DBTableName.COLLECTIONS)) {
       const orgId = row.organization_id as string;
@@ -968,7 +978,7 @@ export class VaultViewModel {
       if (key) {
         try { name = await CryptoUtil.decryptField(row.name as string, key); } catch (_) { /* 不可用时保留筛选。 */ }
       }
-      options.push({ value: COLLECTION_SCOPE + (row.id as string), group: $r('app.string.vault_scope_collections'),
+      options.push({ value: COLLECTION_SCOPE + (row.id as string), group: VaultScopeGroup.COLLECTIONS,
         text: name ? `${orgName} / ${name}` : $r('app.string.vault_scope_collection_unavailable', orgName) });
     }
     return options;

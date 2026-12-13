@@ -1,8 +1,24 @@
 {
   "color": [
     {
+      "name": "cipher_action_foreground",
+      "value": "#195DAE"
+    },
+    {
       "name": "cipher_label_foreground",
       "value": "#666666"
+    },
+    {
+      "name": "vault_selected_background",
+      "value": "#EDF4FF"
+    },
+    {
+      "name": "vault_icon_background",
+      "value": "#E8EDF5"
+    },
+    {
+      "name": "vault_detail_surface",
+      "value": "#F4F6FA"
     },
     {
       "name": "start_window_background",

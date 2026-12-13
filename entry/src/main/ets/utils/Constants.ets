@@ -133,8 +133,12 @@ export enum DBTableName {
 /** HarmonyOS RDB 无法取得原加密数据库的密钥。 */
 export const RDB_KEY_UNAVAILABLE = 14800020;
 
-/** 详情查看行保留 40 vp 按钮、上下各 6 vp 的按钮留白和各 8 vp 的行内边距。 */
-export const CIPHER_DETAIL_VIEW_ROW_HEIGHT = 68;
+/** 详情查看行容纳 40 vp 按钮及上下各 4 vp 的行内边距。 */
+export const CIPHER_DETAIL_VIEW_ROW_HEIGHT = 48;
+/** 查看态字段行的上下留白；字段组之间另留更大的间距。 */
+export const CIPHER_DETAIL_VIEW_ROW_PADDING = 4;
+/** 首次打开密码库时，仅在本地读取明显耗时后显示加载指示。 */
+export const VAULT_INITIAL_LOADING_INDICATOR_DELAY_MS = 350;
 
 export enum FilterType {
   ALL = 0,

@@ -25,6 +25,7 @@ export class VaultChangeNotifier {
 
   static initialize(): void {
     AppStorage.setOrCreate(COMMITTED_CHANGE_REVISION_KEY, 0);
+    AppStorage.setOrCreate('vaultRecentRevision', 0);
     AppStorage.setOrCreate('vaultFolderRevision', 0);
     AppStorage.setOrCreate('vaultDeletedFolderId', '');
   }

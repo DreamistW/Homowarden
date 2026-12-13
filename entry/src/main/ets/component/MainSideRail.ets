@@ -1,3 +1,4 @@
+import { SIDE_RAIL_WIDTH } from '../utils/BreakpointUtil';
 import { MainNavigationItem, mainNavigationItems, MainTab } from './MainNavigationItems';
 
 /** 宽屏主导航，页签语义与手机底部导航保持一致 */
@@ -45,7 +46,7 @@ export struct MainSideRail {
         this.navigationItem(item.tab, item.label, item.icon)
       }, (item: MainNavigationItem) => item.tab.toString())
     }
-    .width(80)
+    .width(SIDE_RAIL_WIDTH)
     .height('100%')
     .backgroundColor($r('app.color.main_nav_background'))
   }

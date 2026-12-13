@@ -21,7 +21,8 @@ import { CredentialStore } from '../utils/CredentialStore';
 import { Logger } from '@nzy/logger';
 import { AppToast } from '../utils/AppToast';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
-import { AdaptiveTextButton } from '../component/AdaptiveButton';
+import { GROUP_MOTION, GROUP_TRANSITION } from '../component/ListMotion';
+import { CIPHER_CONTENT_WIDTH, CipherSection } from '../component/CipherForm';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
@@ -32,6 +33,7 @@ import { LogExportDialog } from '../component/LogExportDialog';
 import { VaultTransferDialog } from '../component/VaultTransferDialog';
 import { LocaleState } from '../localization/LocaleState';
 import { AppearanceUtil, InterfaceColor, InterfaceLanguage } from '../utils/AppearanceUtil';
+import { DebouncedSwitch } from '../component/DebouncedSwitch';
 
 @Component
 export struct SettingsPage {
@@ -40,8 +42,9 @@ export struct SettingsPage {
   @Prop @Watch('handleActiveChanged') isActive: boolean = false;
   @State autoLockTimeoutSeconds: number = AutoLockTimeout.NEVER;
   @State biometricEnabled: boolean = false;
-  @State private biometricEnabling: boolean = false;
-  @State private biometricSaving: boolean = false;
+  private biometricEnabling: boolean = false;
+  private biometricSaving: boolean = false;
+  private biometricRequest: number = 0;
   @State private biometricAutoUnlock: boolean = false;
   @State screenCaptureProtectionEnabled: boolean = true;
   @State screenCaptureProtectionBusy: boolean = false;
@@ -51,7 +54,7 @@ export struct SettingsPage {
   @State appearanceChanging: boolean = false;
   onLockVault: () => void = () => {};
   onLogout: () => void = () => {};
-  @State versionName: string = '1.0.0';
+  private versionName: ResourceStr = $r('app.string.common_unknown');
   @State serverAddressText: string = '';
   email: string = '';
   @State confirmTitle: ResourceStr = '';
@@ -91,6 +94,7 @@ export struct SettingsPage {
   });
 
   aboutToDisappear(): void {
+    this.invalidateBiometricRequest();
     this.importDialogController.close();
     this.exportDialogController.close();
   }
@@ -105,6 +109,7 @@ export struct SettingsPage {
   }
 
   aboutToAppear(): void {
+    this.versionName = this.readVersionName();
     this.refreshSettings();
   }
 
@@ -113,6 +118,7 @@ export struct SettingsPage {
       // Tabs 页面重新激活时不会重建组件，需要主动同步可能由其他页面修改的设置
       this.refreshSettings();
     } else {
+      this.invalidateBiometricRequest();
       this.importDialogController.close();
       this.exportDialogController.close();
     }
@@ -121,7 +127,6 @@ export struct SettingsPage {
   private refreshSettings(): void {
     this.interfaceLanguage = AppearanceUtil.getLanguage();
     this.interfaceColor = AppearanceUtil.getColor();
-    this.getVersionName();
     this.loadBiometricAuthStatus();
     this.loadAutoLockStatus();
     this.loadScreenCaptureProtectionStatus();
@@ -137,17 +142,58 @@ export struct SettingsPage {
     this.autoLockTimeoutSeconds = AutoLockUtil.getTimeoutSeconds();
   }
 
-  // 获取应用版本号
-  async getVersionName() {
+  /** 首次构建设置行前读取安装包版本，避免按值传入旧的占位版本。 */
+  private readVersionName(): ResourceStr {
     try {
-      const bundleFlags = bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT;
-      const bundleInfo = await bundleManager.getBundleInfoForSelf(bundleFlags);
-      if (bundleInfo && bundleInfo.versionName) {
-        this.versionName = bundleInfo.versionName;
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      return info.versionName || $r('app.string.common_unknown');
+    } catch (_) {
+      Logger.error('Failed to read installed application version');
+      return $r('app.string.common_unknown');
+    }
+  }
+
+  /** 设置入口整行可点击，键盘焦点和悬停区域与内容等宽。 */
+  @Builder
+  private actionRow(label: Resource, id: string, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Text(label).fontSize(16).fontColor($r('sys.color.font_primary')).layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16)
+          .fontColor([$r('app.color.cipher_label_foreground')]).accessibilityLevel('no')
+      }.width('100%').constraintSize({ minHeight: 48 }).padding({ top: 8, bottom: 8 })
+    }.id(id).width('100%').padding(0).borderRadius(8).buttonStyle(ButtonStyleMode.TEXTUAL)
+      .backgroundColor(Color.Transparent).accessibilityText(label).onClick(() => action())
+  }
+
+  /** 长邮箱、服务器地址和备案号可换行，不挤压左侧名称。 */
+  @Builder
+  private valueRow(label: Resource, value: ResourceStr) {
+    Row({ space: 12 }) {
+      Text(label).fontSize(16).layoutWeight(1)
+      Text(value).fontSize(14).fontColor($r('app.color.cipher_label_foreground'))
+        .constraintSize({ maxWidth: '62%' }).wordBreak(WordBreak.BREAK_WORD).textAlign(TextAlign.End)
+    }.width('100%').constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 })
+  }
+
+  /** 离开设置后，不接受上一次开启操作的认证结果。 */
+  private invalidateBiometricRequest(): void {
+    this.biometricRequest++;
+    this.biometricEnabling = false;
+  }
+
+  /** 仅显式点击主开关可以请求开启认证，子开关不能改变主开关。 */
+  private toggleBiometricSetting(automatic: boolean): void {
+    if (!this.isActive || this.biometricSaving || this.biometricEnabling) { return; }
+    if (automatic) {
+      if (this.biometricEnabled) {
+        void this.saveBiometricSettings(true, !this.biometricAutoUnlock);
       }
-    } catch (err) {
-      Logger.error(`Failed to get version name. Error: ${JSON.stringify(err)}`);
-      AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_unknown'));
+    } else if (this.biometricEnabled) {
+      this.invalidateBiometricRequest();
+      void this.saveBiometricSettings(false, false);
+    } else {
+      this.startBiometricAuth();
     }
   }
 
@@ -156,16 +202,11 @@ export struct SettingsPage {
         Scroll() {
           Column() {
             // 外观设置
-            Column() {
-              Text($r('app.string.settings_appearance'))
-                .fontSize(16)
-                .fontWeight(FontWeight.Medium)
-                .margin({ bottom: 12 })
+            CipherSection({ title: $r('app.string.settings_appearance'), titleIcon: $r('app.media.icon_show') }) {
 
               Row() {
                 Text($r('app.string.settings_interface_language'))
-                  .fontSize(16)
-                Blank()
+                  .fontSize(16).layoutWeight(1).margin({ right: 8 })
                 Column() {
                   AppDropdown({
                     options: AppOptionFactory.interfaceLanguages(),
@@ -176,15 +217,14 @@ export struct SettingsPage {
                   })
                 }
                 .id('settings_interface_language')
-                .width(160)
+                .width('50%').constraintSize({ maxWidth: 180 })
               }
               .width('100%')
-              .padding({ top: 12, bottom: 12 })
+              .padding({ bottom: 12 })
 
               Row() {
                 Text($r('app.string.settings_interface_color'))
-                  .fontSize(16)
-                Blank()
+                  .fontSize(16).layoutWeight(1).margin({ right: 8 })
                 Column() {
                   AppDropdown({
                     options: AppOptionFactory.interfaceColors(),
@@ -195,72 +235,45 @@ export struct SettingsPage {
                   })
                 }
                 .id('settings_interface_color')
-                .width(160)
+                .width('50%').constraintSize({ maxWidth: 180 })
               }
               .width('100%')
-              .padding({ top: 12, bottom: 12 })
             }
-            .width('100%')
-            .padding(16)
-            .margin({ bottom: 8 })
 
             // 安全设置
-            Column() {
-              Text($r('app.string.settings_security'))
-                .fontSize(16)
-                .fontWeight(FontWeight.Medium)
-                .margin({ bottom: 12 })
+            CipherSection({ title: $r('app.string.settings_security'), titleIcon: $r('app.media.icon_key') }) {
 
               Row() {
                 Text($r('app.string.settings_biometrics'))
-                  .fontSize(16)
+                  .fontSize(16).layoutWeight(1).margin({ right: 8 })
 
-                Blank()
-
-                Toggle({ type: ToggleType.Switch, isOn: this.biometricEnabled || this.biometricEnabling })
-                  .selectedColor($r('app.color.brand_accent_color'))
-                  .accessibilityText($r('app.string.settings_biometrics'))
-                  .enabled(!this.biometricEnabling && !this.biometricSaving)
-                  .onChange((isOn: boolean) => {
-                    if (isOn) {
-                      // 打开开关时，先发起生物识别认证
-                      this.startBiometricAuth();
-                    } else {
-                      void this.saveBiometricSettings(false, false);
-                    }
-                  })
+                DebouncedSwitch({ label: $r('app.string.settings_biometrics'), checked: this.biometricEnabled,
+                  onToggle: () => { this.toggleBiometricSetting(false); } })
               }
               .width('100%')
-              .padding({ top: 20, bottom: 4 })
+              .padding({ bottom: 4 })
 
               Text($r('app.string.settings_biometrics_desc'))
                 .fontSize(12)
-                .fontColor('#666666')
+                .fontColor($r('app.color.cipher_label_foreground'))
                 .alignSelf(ItemAlign.Start)
 
               if (this.biometricEnabled) {
-                Row({ space: 12 }) {
-                  Text($r('app.string.settings_biometrics_auto_unlock'))
-                    .fontSize(16)
-                    .layoutWeight(1)
-
-                  Toggle({ type: ToggleType.Switch, isOn: this.biometricAutoUnlock })
-                    .selectedColor($r('app.color.brand_accent_color'))
-                    .accessibilityText($r('app.string.settings_biometrics_auto_unlock'))
-                    .enabled(!this.biometricSaving)
-                    .onChange((isOn: boolean) => {
-                      void this.saveBiometricSettings(this.biometricEnabled, isOn);
-                    })
+                Column({ space: 4 }) {
+                  Row({ space: 12 }) {
+                    Text($r('app.string.settings_biometrics_auto_unlock')).fontSize(16).layoutWeight(1)
+                    DebouncedSwitch({ label: $r('app.string.settings_biometrics_auto_unlock'),
+                      checked: this.biometricAutoUnlock, onToggle: () => { this.toggleBiometricSetting(true); } })
+                  }.width('100%')
+                  Text($r('app.string.settings_biometrics_auto_unlock_desc'))
+                    .fontSize(12).fontColor($r('app.color.cipher_label_foreground')).alignSelf(ItemAlign.Start)
                 }
-                .width('100%')
-                .padding({ top: 12, bottom: 4 })
+                .width('100%').padding({ top: 16 }).transition(GROUP_TRANSITION)
               }
 
               Row() {
                 Text($r('app.string.settings_auto_lock'))
-                  .fontSize(16)
-
-                Blank()
+                  .fontSize(16).layoutWeight(1).margin({ right: 8 })
 
                 Column() {
                   AppDropdown({
@@ -272,26 +285,23 @@ export struct SettingsPage {
                     }
                   })
                 }
-                .width(140)
+                .width('50%').constraintSize({ maxWidth: 180 })
               }
               .width('100%')
               .padding({ top: 20, bottom: 4 })
 
               Text($r('app.string.settings_auto_lock_desc'))
                 .fontSize(12)
-                .fontColor('#666666')
+                .fontColor($r('app.color.cipher_label_foreground'))
                 .alignSelf(ItemAlign.Start)
 
               Row() {
                 Text($r('app.string.settings_block_capture'))
-                  .fontSize(16)
-                Blank()
+                  .fontSize(16).layoutWeight(1).margin({ right: 8 })
 
-                Toggle({ type: ToggleType.Switch, isOn: this.screenCaptureProtectionEnabled })
-                  .selectedColor($r('app.color.brand_accent_color'))
-                  .accessibilityText($r('app.string.settings_block_capture'))
-                  .enabled(!this.screenCaptureProtectionBusy)
-                  .onChange(async (isOn: boolean) => {
+                DebouncedSwitch({
+                  label: $r('app.string.settings_block_capture'), checked: this.screenCaptureProtectionEnabled,
+                  onToggle: async (isOn: boolean) => {
                     if (this.screenCaptureProtectionBusy) {
                       return;
                     }
@@ -305,119 +315,53 @@ export struct SettingsPage {
                     } finally {
                       this.screenCaptureProtectionBusy = false;
                     }
-                  })
+                  }
+                })
               }
               .width('100%')
               .padding({ top: 20, bottom: 4 })
 
               Text($r('app.string.settings_block_capture_desc'))
                 .fontSize(12)
-                .fontColor('#666666')
+                .fontColor($r('app.color.cipher_label_foreground'))
                 .alignSelf(ItemAlign.Start)
 
 
             }
-            .width('100%')
-            .padding(16)
-            .margin({ bottom: 8 })
 
             // 账户设置
-            Column() {
-              Text($r('app.string.settings_account'))
-                .fontSize(16)
-                .fontWeight(FontWeight.Medium)
-                .margin({ bottom: 12 })
-
-              Row() {
-                Text($r('app.string.settings_logged_in_as'))
-                  .fontSize(16)
-
-                Blank()
-
-                Text(this.email)
-                  .fontSize(16)
-                  .fontColor('#666666')
-              }
-              .width('100%')
-              .padding({ top: 12, bottom: 12 })
-
-              Row() {
-                Text($r('app.string.settings_server'))
-                  .fontSize(16)
-
-                Blank()
-
-                Text(this.serverAddressText)
-                  .fontSize(16)
-                  .fontColor('#666666')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .width('100%')
-              .padding({ top: 4, bottom: 12 })
-
-              Column() {
-                AdaptiveTextButton({
-                  text: $r('app.string.common_lock_now'),
-                  barWidth: 150,
-                  barHeight: 50,
-                  fontSize: 18,
-                  translucent: true,
-                  onButtonClick: () => {
-                    this.lockVault();
-                  }
-                })
-
-                Blank()
-
-                AdaptiveTextButton({
-                  text: $r('app.string.unlock_logout'),
-                  barWidth: 150,
-                  barHeight: 50,
-                  fontSize: 18,
-                  translucent: true,
-                  translucentFontColor: $r('sys.color.warning'),
-                  onButtonClick: () => {
-                    this.logout();
-                  }
-                })
-              }
-              .margin({ top: 20 })
-
+            CipherSection({ title: $r('app.string.settings_account'), titleIcon: $r('app.media.icon_account') }) {
+              this.valueRow($r('app.string.settings_logged_in_as'), this.email)
+              this.valueRow($r('app.string.settings_server'), this.serverAddressText)
+              Row({ space: 12 }) {
+                Button($r('app.string.common_lock_now')).layoutWeight(1).constraintSize({ minHeight: 44 })
+                  .fontSize(15).fontColor($r('app.color.cipher_action_foreground'))
+                  .backgroundColor($r('app.color.vault_icon_background')).onClick(() => { this.lockVault(); })
+                Button($r('app.string.unlock_logout')).layoutWeight(1).constraintSize({ minHeight: 44 })
+                  .fontSize(15).fontColor($r('sys.color.warning'))
+                  .backgroundColor($r('app.color.translucent_button_background')).onClick(() => { this.logout(); })
+              }.width('100%').margin({ top: 12 })
             }
-            .width('100%')
-            .padding(16)
-            .margin({ bottom: 8 })
+            CipherSection({ title: $r('app.string.settings_tools'), titleIcon: $r('app.media.icon_settings') }) {
+              this.actionRow($r('app.string.transfer_import_title'), 'settings_import_data',
+                () => { this.importDialogController.open(); })
+              this.actionRow($r('app.string.transfer_export_title'), 'settings_export_data',
+                () => { this.exportDialogController.open(); })
+              this.actionRow($r('app.string.log_export_action'), 'settings_export_log',
+                () => { this.logExportDialogController.open(); })
+            }
 
             // 关于
-            Column() {
-              Text($r('app.string.settings_about'))
-                .fontSize(16)
-                .fontWeight(FontWeight.Medium)
-                .margin({ bottom: 12 })
-
-              Row() {
-                Text($r('app.string.common_version'))
-                  .fontSize(16)
-
-                Blank()
-
-                Text(this.versionName)
-                  .fontSize(16)
-                  .fontColor('#666666')
-              }
-              .width('100%')
-              .padding({ top: 12, bottom: 12 })
+            CipherSection({ title: $r('app.string.settings_about'), titleIcon: $r('app.media.icon_home') }) {
+              this.valueRow($r('app.string.common_version'), this.versionName)
 
               Row() {
                 Text($r('app.string.settings_author_email'))
-                  .fontSize(16)
-
-                Blank()
+                  .fontSize(16).layoutWeight(1)
 
                 Text('yume.w@outlook.com')
-                  .fontSize(16)
-                  .fontColor($r('app.color.brand_accent_color'))
+                  .fontSize(14).constraintSize({ maxWidth: '62%' }).textAlign(TextAlign.End)
+                  .fontColor($r('app.color.cipher_action_foreground'))
                   .decoration({ type: TextDecorationType.Underline })
                   .onClick(() => {
                     this.openEmail();
@@ -433,8 +377,8 @@ export struct SettingsPage {
                 Blank()
 
                 Text('1087498262')
-                  .fontSize(16)
-                  .fontColor($r('app.color.brand_accent_color'))
+                  .fontSize(14)
+                  .fontColor($r('app.color.cipher_action_foreground'))
                   .decoration({ type: TextDecorationType.Underline })
                   .onClick(() => {
                     void this.copyQQGroup();
@@ -443,65 +387,18 @@ export struct SettingsPage {
               .width('100%')
               .padding({ top: 12, bottom: 12 })
 
-              Row() {
-                Text($r('app.string.transfer_import_title'))
-                  .fontSize(16)
-                Blank()
-                Text('›')
-                  .fontSize(22)
-                  .fontColor($r('app.color.brand_accent_color'))
-              }
-              .id('settings_import_data')
-              .width('100%')
-              .padding({ top: 12, bottom: 12 })
-              .accessibilityText($r('app.string.transfer_import_title'))
-              .onClick(() => { this.importDialogController.open(); })
-
-              Row() {
-                Text($r('app.string.transfer_export_title'))
-                  .fontSize(16)
-                Blank()
-                Text('›')
-                  .fontSize(22)
-                  .fontColor($r('app.color.brand_accent_color'))
-              }
-              .id('settings_export_data')
-              .width('100%')
-              .padding({ top: 12, bottom: 12 })
-              .accessibilityText($r('app.string.transfer_export_title'))
-              .onClick(() => { this.exportDialogController.open(); })
-
-              Row() {
-                Text($r('app.string.log_export_action'))
-                  .fontSize(16)
-
-                Blank()
-
-                Text('›')
-                  .fontSize(22)
-                  .fontColor($r('app.color.brand_accent_color'))
-              }
-              .width('100%')
-              .padding({ top: 12, bottom: 12 })
-              .accessibilityText($r('app.string.log_export_action'))
-              .onClick(() => {
-                this.logExportDialogController.open();
-              })
-
             }
-            .width('100%')
-            .padding(16)
-            .margin({ bottom: 8 })
 
             Row()
               .width('100%')
               .height(this.bottomContentInset)
           }
           .width('100%')
+          .constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH })
           .padding({ left: 16, right: 16 })
         }
         .layoutWeight(1)
-        .align(Alignment.TopStart)
+        .width('100%').align(Alignment.Top)
     }
     .width('100%')
     .height('100%')
@@ -565,14 +462,19 @@ export struct SettingsPage {
       if (enabled !== this.biometricEnabled) {
         preferences.putSync(BIOMETRIC_AUTH, enabled ? 1 : 0);
       }
+      // 在首次 await 前同步开关，避免等待刷盘时旧值把开关推回开启状态。
+      if (enabled !== this.biometricEnabled) {
+        this.getUIContext().animateTo(GROUP_MOTION, () => { this.biometricEnabled = enabled; });
+      }
+      this.biometricAutoUnlock = enabled && autoUnlock;
       // 两项写入后再刷盘，确保最后一次更改也被保存。
       await preferences.flushPromise();
       return true;
     } catch (error) {
+      this.loadBiometricAuthStatus();
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_save_failed'));
       return false;
     } finally {
-      this.loadBiometricAuthStatus();
       this.biometricSaving = false;
     }
   }
@@ -658,10 +560,11 @@ export struct SettingsPage {
    * 先完成一次系统认证，再持久化生物识别开关，防止未授权启用
    */
   startBiometricAuth() {
-    if (this.biometricEnabling) {
+    if (this.biometricEnabled || this.biometricEnabling || this.biometricSaving) {
       return;
     }
     this.biometricEnabling = true;
+    const request = ++this.biometricRequest;
     const revision = VaultViewModel.getSessionRevision();
     try {
       const rand = cryptoFramework.createRandom();
@@ -705,6 +608,7 @@ export struct SettingsPage {
           Logger.info('Biometric authentication callback received');
           // 结果监听为一次性订阅，及时解除可避免后续认证重复回调当前页面
           userAuthInstance.off('result');
+          if (request !== this.biometricRequest || !this.biometricEnabling) { return; }
           this.biometricEnabling = false;
           if (revision !== VaultViewModel.getSessionRevision()) {
             return;

@@ -20,11 +20,10 @@ import { CredentialSnapshot } from '../utils/CredentialDatabase';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { CryptoUtil } from '../utils/CryptoUtil';
+import { ConfirmDialog } from '../component/ConfirmDialog';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
-import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
-import { FormFactorUtil } from '../utils/FormFactorUtil';
 import { QuickEntryManager } from '../utils/QuickEntryManager';
 
 @Builder
@@ -41,15 +40,25 @@ export struct UnlockPage {
   @State private isBiometricAuthenticating: boolean = false;
   @State private isPasswordAuthenticating: boolean = false;
   @State private viewportHeight: number = 0;
-  private isPc: boolean = FormFactorUtil.isPc();
   private unlockAttempt: number = 0;
   private autoUnlockAttempted: boolean = false;
+  // 清理本地密码库前要求明确确认，复用设置页的注销提示和提交保护。
+  @State private logoutTitle: ResourceStr = $r('app.string.common_confirm');
+  @State private logoutMessage: ResourceStr = $r('app.string.settings_logout_confirm');
+  @State private logoutText: ResourceStr = $r('app.string.unlock_logout');
+  private logoutDialog: CustomDialogController = new CustomDialogController({
+    builder: ConfirmDialog({ title: $logoutTitle, message: $logoutMessage, confirmText: $logoutText,
+      onConfirm: () => this.logout() }),
+    autoCancel: false,
+    alignment: DialogAlignment.Center
+  });
 
   aboutToAppear() {
     this.biometricEnabled = DataPreferences.getInstance().getSync<number>(BIOMETRIC_AUTH, 0) === 1;
   }
 
   aboutToDisappear(): void {
+    this.logoutDialog.close();
     this.unlockAttempt++;
     this.masterPassword = '';
   }
@@ -58,24 +67,16 @@ export struct UnlockPage {
     NavDestination() {
       Scroll() {
         Column() {
-          // 应用图标
+          // 标题与解锁方式分开，窄窗下输入框和按钮使用相同宽度。
           Image($r('app.media.app_small_icon'))
-            .width(120)
-            .height(120)
-            .margin({ bottom: 24 })
+            .width(80).height(80).objectFit(ImageFit.Contain).accessibilityLevel('no')
+            .margin({ bottom: 16 })
+          Text($r('app.string.unlock_vault_locked'))
+            .fontSize(24).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
+            .fontColor($r('sys.color.font_primary')).margin({ bottom: 24 })
 
-          Column() {
-            Text($r('app.string.unlock_locked_prompt'))
-              .fontSize(14)
-              .fontColor('#666666')
-              .margin({
-                left: 16,
-                right: 16,
-                top: 12,
-                bottom: 12
-              })
-
-            TextInput({ text: this.masterPassword })
+          Column({ space: 12 }) {
+            TextInput({ text: this.masterPassword, placeholder: $r('app.string.unlock_enter_master_password') })
               .accessibilityText($r('app.string.unlock_enter_master_password'))
               .onChange((v: string) => {
                 this.masterPassword = v;
@@ -83,71 +84,45 @@ export struct UnlockPage {
               .onSubmit(async () => {
                 await this.handlePasswordAuth();
               })
-              .margin({ left: 16, right: 16, bottom: 24 })
+              .width('100%').constraintSize({ minHeight: 48 }).fontSize(16)
+              .backgroundColor($r('app.color.start_window_background')).borderRadius(12)
               .type(InputType.Password)
-          }
-          .width(this.isPc ? '60%' : '100%')
-          .constraintSize({ maxWidth: 640 })
-          .alignItems(HorizontalAlign.Center)
-
-          // 按钮
-          Column({ space: 6 }) {
-            // 密码解锁
-            AdaptiveTextButton({
-              text: this.isPasswordAuthenticating ? $r('app.string.unlock_in_progress') :
-                $r('app.string.unlock_master_password'),
-              barWidth: 240,
-              barHeight: 50,
-              fontSize: 18,
-              contentPadding: 6,
-              translucent: true,
-              buttonEnabled: !this.isPasswordAuthenticating && !this.isBiometricAuthenticating,
-              onButtonClick: () => {
-                void this.handlePasswordAuth();
-              }
-            })
+            Button(this.isPasswordAuthenticating ? $r('app.string.unlock_in_progress') :
+              $r('app.string.unlock_master_password'))
+              .width('100%').constraintSize({ minHeight: 48 }).fontSize(16).margin({ top: 4 })
+              .backgroundColor($r('app.color.button_background_color'))
+              .fontColor($r('app.color.button_foreground_color'))
+              .enabled(!this.isPasswordAuthenticating && !this.isBiometricAuthenticating)
+              .onClick(() => { void this.handlePasswordAuth(); })
 
             if (this.biometricEnabled) {
-              // 生物识别解锁
-              AdaptiveTextButton({
-                text: $r('app.string.unlock_biometrics'),
-                barWidth: 240,
-                barHeight: 50,
-                fontSize: 18,
-                contentPadding: 6,
-                translucent: true,
-                buttonEnabled: !this.isBiometricAuthenticating && !this.isPasswordAuthenticating,
-                onButtonClick: () => {
-                  this.startBiometricAuth();
-                }
-              })
+              Button($r('app.string.unlock_biometrics'))
+                .width('100%').constraintSize({ minHeight: 48 }).fontSize(16)
+                .backgroundColor($r('app.color.vault_icon_background'))
+                .fontColor($r('app.color.cipher_action_foreground'))
+                .enabled(!this.isBiometricAuthenticating && !this.isPasswordAuthenticating)
+                .onClick(() => { this.startBiometricAuth(); })
             }
-
-            // 注销
-            AdaptiveTextButton({
-              text: $r('app.string.unlock_logout'),
-              barWidth: 240,
-              barHeight: 50,
-              fontSize: 18,
-              contentPadding: 6,
-              translucent: true,
-              translucentFontColor: $r('sys.color.warning'),
-              buttonEnabled: !this.isBiometricAuthenticating,
-              onButtonClick: () => {
-                void this.logout();
-              }
-            })
           }
-
+          .width('100%').constraintSize({ maxWidth: 420 }).padding(16)
+          Button($r('app.string.unlock_logout'))
+            .buttonStyle(ButtonStyleMode.TEXTUAL).fontSize(15).fontColor($r('sys.color.warning'))
+            .backgroundColor($r('app.color.start_window_background'))
+            .border({ width: 1, color: $r('sys.color.warning'), radius: 22 })
+            .padding({ left: 32, right: 32 })
+            .constraintSize({ minHeight: 44 }).margin({ top: 16 })
+            .enabled(!this.isBiometricAuthenticating && !this.isPasswordAuthenticating)
+            .onClick(() => { this.logoutDialog.open(); })
         }
         .width('100%')
         // 空间充足时保持居中；高度不足时按内容撑开，由外层滚动。
         .constraintSize({ minHeight: this.viewportHeight })
-        .padding({ top: 24, bottom: 24 })
+        .padding({ left: 16, right: 16, top: 24, bottom: 24 })
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       }
       .id('unlock_page_scroll')
+      .backgroundColor($r('app.color.vault_detail_surface'))
       .width('100%')
       .height('100%')
       .scrollable(ScrollDirection.Vertical)
@@ -187,7 +162,7 @@ export struct UnlockPage {
     }
   }
 
-  private async logout(): Promise<void> {
+  private async logout(): Promise<boolean> {
     const cleanupErrors: string[] = [];
     try {
       await VaultViewModel.prepareForLogout();
@@ -207,7 +182,7 @@ export struct UnlockPage {
     } catch (error) {
       Logger.error(`Failed to clear credentials during logout: ${error}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_storage'));
-      return;
+      return false;
     }
     try {
       await WindowPrivacyUtil.applyForCurrentState();
@@ -218,9 +193,10 @@ export struct UnlockPage {
     if (cleanupErrors.length > 0) {
       Logger.error(`Logout completed with cleanup errors: ${cleanupErrors.join('; ')}`);
       AppErrorDialog.show(this.getUIContext(), $r('app.string.error_storage'));
-      return;
+      return false;
     }
     this.pathInfos.replacePath({ name: EntryRouter.LoginPage });
+    return true;
   }
 
   /**

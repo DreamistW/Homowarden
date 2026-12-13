@@ -1,7 +1,6 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { relationalStore } from '@kit.ArkData';
-import { common } from '@kit.AbilityKit';
 import { inputMethod } from '@kit.IMEKit';
 import { getFullLink, getShareLink, replaceOutputText } from '../utils/ParseLinkUtil';
 import { Logger } from '@nzy/logger';
@@ -9,6 +8,7 @@ import { AppToast } from '../utils/AppToast';
 import { ShareDatabaseUtil } from '../utils/ShareDatabaseUtil';
 import { AdaptiveMenuTextButton, AdaptivePasteButton, AdaptiveTextButton } from '../component/AdaptiveButton';
 import { ShareLinkText } from '../component/ShareLinkText';
+import { CIPHER_CONTENT_WIDTH, CipherSection } from '../component/CipherForm';
 
 @Component
 export struct Sure2SharePage {
@@ -33,7 +33,7 @@ export struct Sure2SharePage {
         return;
       }
       if (!shareLink) {
-        AppErrorDialog.show(this.getUIContext(), $r('app.string.share_no_link'));
+        AppToast.show(this.getUIContext(), $r('app.string.share_no_link'));
         return;
       }
       const fullLink = await getFullLink(shareLink);
@@ -41,7 +41,7 @@ export struct Sure2SharePage {
         return;
       }
       if (!fullLink) {
-        AppErrorDialog.show(this.getUIContext(), $r('app.string.share_convert_failed'));
+        AppToast.show(this.getUIContext(), $r('app.string.share_convert_failed'));
         return;
       }
       const outputText = await replaceOutputText(inputText, fullLink);
@@ -60,13 +60,13 @@ export struct Sure2SharePage {
       await dbUtil.insertData('history', item);
       // 分栏的历史页不会因保存而重新打开；写入成功后通知已挂载的列表。
       AppStorage.setOrCreate<number>('shareHistoryRevision', (AppStorage.get<number>('shareHistoryRevision') ?? 0) + 1);
-      // 已经干净的直链可以继续使用，无需提示已转换。
-      if (revision === this.conversionRevision && fullLink !== shareLink) {
-        AppToast.show(this.getUIContext(), $r('app.string.share_convert_success'));
-      }
-    } catch (error) {
       if (revision === this.conversionRevision) {
-        AppErrorDialog.showError(this.getUIContext(), error as Object,
+        AppToast.show(this.getUIContext(), fullLink === shareLink ?
+          $r('app.string.share_link_unchanged') : $r('app.string.share_convert_success'));
+      }
+    } catch (_) {
+      if (revision === this.conversionRevision) {
+        AppToast.show(this.getUIContext(),
           converted ? $r('app.string.share_history_save_failed') : $r('app.string.share_convert_failed'));
       }
     }
@@ -91,47 +91,33 @@ export struct Sure2SharePage {
     }
   }
 
-  /**
-   * 根据内容类型拉起系统分享面板，不在应用内选择或缓存接收方
-   */
-
-
   build() {
     Scroll() {
       Column() {
-          Text($r('app.string.share_help'))
-            .alignRules({
-              middle: { anchor: '__container__', align: HorizontalAlign.Center }
-            })
-            .margin({
-              left: "5%",
-              right: "5%",
-              bottom: "10%"
-            })
-          // 输入标题
-          Text($r('app.string.share_input_title'))
-            .fontSize(24)
-            .fontWeight(FontWeight.Bold)
-            .align(Alignment.Start)
-            .width('90%')
-
-          // 输入文本框
+        Text($r('app.string.share_help')).fontSize(14).fontColor($r('app.color.cipher_label_foreground'))
+          .width('100%').padding({ left: 4, right: 4, top: 4, bottom: 16 })
+        CipherSection({ title: $r('app.string.share_input_title'), titleIcon: $r('app.media.icon_edit') }) {
           TextArea({ text: this.inputText })
             .accessibilityText($r('app.string.share_input_title'))
             .id('beforeLink')
-            .height('20%')
-            .width('90%')
-            .margin({ top: 12, bottom: 12 })
+            .height(128).width('100%').fontSize(16)
+            .backgroundColor($r('app.color.start_window_background')).borderRadius(12)
+            .margin({ bottom: 12 })
             .onChange((value: string) => {
+              // 输入变化后旧结果失效，防止迟到的转换覆盖新的输入。
+              if (value !== this.inputText) {
+                this.conversionRevision++;
+                this.outputText = '';
+              }
               this.inputText = value;
             })
 
-          Row({ space: 0 }) {
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
             AdaptivePasteButton({
-              barWidth: 144,
-              barHeight: 50,
-              fontSize: 16,
-              contentPadding: 6,
+              barWidth: 112,
+              barHeight: 44,
+              fontSize: 15,
+              contentPadding: 4,
               barBottomMargin: 0,
               translucent: true,
               onPaste: (text: string) => {
@@ -145,12 +131,12 @@ export struct Sure2SharePage {
 
             AdaptiveTextButton({
               text: $r('app.string.share_convert'),
-              barWidth: 144,
-              barHeight: 50,
-              fontSize: 16,
-              contentPadding: 6,
+              barWidth: 112,
+              barHeight: 44,
+              fontSize: 15,
+              contentPadding: 4,
               barBottomMargin: 0,
-              translucent: true,
+              buttonEnabled: this.inputText.trim().length > 0,
               onButtonClick: () => {
                 try {
                   inputMethod.getController().stopInputSession();
@@ -163,35 +149,25 @@ export struct Sure2SharePage {
             })
           }
           .width('100%')
-          .justifyContent(FlexAlign.Center)
-
-          // 输出标题
-          Text($r('app.string.share_output_title'))
-            .id('afterLink')
-            .fontSize(24)
-            .fontWeight(FontWeight.Bold)
-            .align(Alignment.Start)
-            .width('90%')
-            .margin({ top: 40 })
-
+        }
+        CipherSection({ title: $r('app.string.share_output_title'), titleIcon: $r('app.media.icon_nav_share') }) {
           // 结果无需编辑，链接可直接点击打开。
-          Scroll() {
-            ShareLinkText({ content: this.outputText })
-          }
-            .height('20%')
-            .width('90%')
-            .margin({ top: 12, bottom: 12 })
-            .align(Alignment.TopStart)
+          Column() {
+            if (this.outputText.length > 0) {
+              ShareLinkText({ content: this.outputText })
+                .transition(TransitionEffect.opacity(0).animation({ duration: 180, curve: Curve.EaseOut }))
+            }
+          }.id('afterLink').width('100%').constraintSize({ minHeight: 80 }).margin({ bottom: 12 })
 
-          Row({ space: 0 }) {
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
             AdaptiveMenuTextButton({
               text: $r('app.string.common_copy'),
-              barWidth: 144,
-              barHeight: 50,
-              fontSize: 16,
-              contentPadding: 6,
+              barWidth: 112,
+              barHeight: 44,
+              fontSize: 15,
+              contentPadding: 4,
               barBottomMargin: 0,
-              translucent: true,
+              translucent: false,
               menuItems: [
                 {
                   value: $r('app.string.share_copy_full'),
@@ -208,15 +184,15 @@ export struct Sure2SharePage {
                 }
               ]
             })
-
-
           }
           .width('100%')
-          .justifyContent(FlexAlign.Center)
+          .enabled(this.outputText.length > 0).opacity(this.outputText.length > 0 ? 1 : 0.45)
+        }
       }
-      .padding({ left: 20, right: 20, top: 20, bottom: 20 + this.bottomContentInset })
-      .width('100%')
+      .padding({ left: 16, right: 16, bottom: 16 + this.bottomContentInset })
+      .width('100%').constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH })
     }
+    .align(Alignment.Top)
     .scrollBar(BarState.Auto)
     .scrollable(ScrollDirection.Vertical)
     .width('100%')

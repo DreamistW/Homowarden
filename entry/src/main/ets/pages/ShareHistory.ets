@@ -2,10 +2,10 @@ import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { ShareDatabaseUtil } from '../utils/ShareDatabaseUtil';
 import { HistoryItem } from '../model/ShareHistoryModel';
-import { uniformTypeDescriptor } from '@kit.ArkData';
-import { common } from '@kit.AbilityKit';
 import { getShareLink } from '../utils/ParseLinkUtil';
-import { AdaptiveIconButton } from '../component/AdaptiveButton';
+import { CIPHER_CONTENT_WIDTH } from '../component/CipherForm';
+import { CipherFormAction } from '../component/CipherFormAction';
+import { SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
 import { DetailRouter } from '../utils/DetailRouter';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { HistorySelectionBar, HistorySelectionIndicator } from '../component/HistorySelectionControls';
@@ -122,7 +122,9 @@ struct History {
         historyItems.push(item);
       }
       this.historyList = historyItems;
-      this.filteredList = this.historyList;
+      this.getUIContext().animateTo(SEARCH_MOTION, () => {
+        this.filteredList = this.historyList;
+      });
       return true;
     } catch (err) {
       if (generation !== this.historyLoadGeneration || appearance !== this.appearanceGeneration) { return true; }
@@ -184,10 +186,28 @@ struct History {
     }
   }
 
-  // 长按进入多选模式并预选当前项目
-  enterSelectionMode(item: HistoryItem): void {
-    this.inSelectionMode = true;
-    this.selectedIds = [item.id];
+  /** 标题栏进入时从空选择开始，长按进入时预选当前记录。 */
+  enterSelectionMode(item?: HistoryItem): void {
+    this.getUIContext().animateTo(SEARCH_MOTION, () => {
+      this.inSelectionMode = true;
+      this.selectedIds = item ? [item.id] : [];
+    });
+  }
+
+  /** 搜索结果为空时仍保留退出入口，退出只清除勾选。 */
+  private selectionAction(): NavigationMenuItem {
+    return {
+      value: this.inSelectionMode ? $r('app.string.share_history_exit_selection') : $r('app.string.share_history_select'),
+      icon: this.inSelectionMode ? $r('app.media.icon_cancel') : $r('app.media.icon_multi_select'),
+      isEnabled: this.inSelectionMode || this.filteredList.length > 0,
+      action: () => {
+        if (this.inSelectionMode) {
+          this.exitSelectionMode();
+        } else if (this.filteredList.length > 0) {
+          this.enterSelectionMode();
+        }
+      }
+    };
   }
 
   // 切换某条记录的选中状态
@@ -221,8 +241,10 @@ struct History {
 
   // 退出多选模式并清空选择
   exitSelectionMode(): void {
-    this.inSelectionMode = false;
-    this.selectedIds = [];
+    this.getUIContext().animateTo(SEARCH_MOTION, () => {
+      this.inSelectionMode = false;
+      this.selectedIds = [];
+    });
   }
 
   // 已选记录数量文案
@@ -273,12 +295,12 @@ struct History {
           value: this.searchText,
           placeholder: $r('app.string.share_history_search')
         })
-          .searchButton($r('app.string.common_search'))
+          .accessibilityText($r('app.string.share_history_search'))
           .onChange((value: string) => {
             this.onSearchChange(value);
           })
           .margin({
-            top: 12,
+            top: 8,
             left: 16,
             right: 16,
             bottom: 12
@@ -286,21 +308,23 @@ struct History {
 
         // 历史记录列表
         if (this.filteredList.length > 0) {
-          List({ space: 8 }) {
+          List({ space: 12 }) {
             ForEach(this.filteredList, (item: HistoryItem) => {
               ListItem() {
                 this.HistoryItemBuilder(item);
-              }
+              }.transition(SEARCH_TRANSITION)
             }, (item: HistoryItem) => item.id)
           }
           .width('100%')
           .layoutWeight(1)
-          .padding({ left: 16, right: 16, top: 12 })
+          .padding({ left: 16, right: 16 }).contentEndOffset(16)
         } else {
           Column() {
+            Image($r('app.media.icon_history')).width(56).height(56).accessibilityLevel('no')
+              .fillColor($r('app.color.cipher_label_foreground')).margin({ bottom: 16 })
             Text($r('app.string.share_history_empty'))
               .fontSize(16)
-              .fontColor('#999999')
+              .fontColor($r('app.color.cipher_label_foreground'))
           }
           .width('100%')
           .layoutWeight(1)
@@ -309,13 +333,17 @@ struct History {
 
         // 多选模式下的底部操作栏
         if (this.inSelectionMode) {
-          this.SelectionBarBuilder()
+          Column() { this.SelectionBarBuilder() }
+            .width('100%').padding({ left: 16, right: 16, bottom: 12 })
+            .transition(TransitionEffect.opacity(0).combine(TransitionEffect.translate({ y: 8 })))
         }
       }
       .width('100%')
+      .constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH })
       .height('100%')
     }
     .title($r('app.string.share_history_title'))
+    .menus([this.selectionAction()])
     .hideBackButton(this.isSplitView)
     .onReady((ctx: NavDestinationContext) => {
       this.pathInfos = ctx.pathStack;
@@ -361,35 +389,42 @@ struct History {
   // 单条历史记录卡片
   @Builder
   HistoryItemBuilder(item: HistoryItem) {
-    Row() {
+    Column({ space: 12 }) {
+      Row({ space: 6 }) {
+        if (this.inSelectionMode) {
+          this.SelectionIndicator(item)
+        } else {
+          Image($r('app.media.icon_time')).width(16).height(16).accessibilityLevel('no')
+            .fillColor($r('app.color.cipher_label_foreground'))
+        }
+        Text(HistoryTimeFormatter.format(item.timestamp)).fontSize(13)
+          .fontColor($r('app.color.cipher_label_foreground')).layoutWeight(1)
+      }.width('100%').hitTestBehavior(this.inSelectionMode ? HitTestMode.None : HitTestMode.Default)
+
       if (this.inSelectionMode) {
-        this.SelectionIndicator(item)
+        // 多选时不创建可点击的链接，正文与勾选区统一交给外层卡片处理。
+        Text(item.content).width('100%').fontSize(16).maxLines(4)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD)
+          .hitTestBehavior(HitTestMode.None)
+      } else {
+        ShareLinkText({ content: item.content, maxLines: 4 })
       }
-
-      Column({ space: 6 }) {
-        Text(HistoryTimeFormatter.format(item.timestamp))
-          .fontSize(12)
-          .fontColor('#999999')
-
-        ShareLinkText({ content: item.content, linkEnabled: !this.inSelectionMode, maxLines: 3, fontFamily: 'monospace' })
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
 
       if (!this.inSelectionMode) {
-        Row({ space: 12 }) {
+        Row({ space: 8 }) {
+          Blank()
           Button() {
             Image($r('app.media.icon_copy'))
-              .width(18)
-              .height(18)
-              .fillColor($r('app.color.button_foreground_color'))
+              .width(20)
+              .height(20)
+              .fillColor($r('app.color.cipher_action_foreground'))
               .accessibilityLevel('no')
           }
             .type(ButtonType.Circle)
-            .width(36)
-            .height(36)
+            .width(40)
+            .height(40)
             .padding(0)
-            .backgroundColor($r('app.color.button_background_color'))
+            .backgroundColor($r('app.color.vault_icon_background'))
             .accessibilityText($r('app.string.common_copy'))
             .bindMenu([
               {
@@ -410,27 +445,21 @@ struct History {
               backgroundBlurStyle: BlurStyle.NONE
             })
 
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_delete'),
-            accessibilityLabel: $r('app.string.common_delete'),
-            barWidth: 36,
-            barHeight: 36,
-            iconWidth: 18,
-            iconHeight: 18,
-            contentPadding: 0,
-            barBottomMargin: 0,
-            onButtonClick: () => {
-              this.requestDelete(item);
-            }
-          })
-        }
+          CipherFormAction({ label: $r('app.string.common_delete'), icon: $r('app.media.icon_delete'),
+            iconOnly: true, onAction: () => { this.requestDelete(item); } })
+        }.width('100%').transition(TransitionEffect.opacity(0))
       }
     }
     .width('100%')
     .padding(16)
-    .borderRadius(8)
+    .borderRadius(12)
+    .borderWidth(1)
+    .borderColor(this.isSelected(item.id) ? $r('app.color.main_nav_selected') : Color.Transparent)
     .backgroundColor(this.inSelectionMode && this.isSelected(item.id) ?
-      '#1A2777DA' : $r('app.color.start_window_background'))
+      $r('app.color.vault_selected_background') : $r('app.color.vault_detail_surface'))
+    .hoverEffect(this.inSelectionMode ? HoverEffect.Highlight : HoverEffect.None)
+    // 保留默认手势传递，让父级 List 处理上下拖动，卡片只响应点击。
+    .focusable(this.inSelectionMode)
     .accessibilityGroup(this.inSelectionMode)
     .accessibilitySelected(this.isSelected(item.id))
     .onClick(() => {

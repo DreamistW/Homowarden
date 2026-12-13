@@ -5,7 +5,9 @@ import { Context } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { relationalStore } from '@kit.ArkData';
 import { Logger } from '@nzy/logger';
-import { AdaptiveIconButton } from '../component/AdaptiveButton';
+import { CipherFormAction } from '../component/CipherFormAction';
+import { FormSwitchRow } from '../component/FormSwitchRow';
+import { CIPHER_CONTENT_WIDTH } from '../component/CipherForm';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
 import { AppToast } from '../utils/AppToast';
@@ -14,19 +16,26 @@ import { CredentialStore } from '../utils/CredentialStore';
 import { GeneratorDatabaseUtil, GENERATOR_HISTORY_TABLE } from '../utils/GeneratorDatabaseUtil';
 import { GeneratorRecordType } from '../model/GeneratorHistoryModel';
 import { PasswordGenerator } from '../utils/PasswordGenerator';
+import { GeneratorPreferences, PASSWORD_LENGTH_MIN, PASSWORD_LENGTH_MAX } from '../utils/GeneratorPreferences';
 import { UsernameGenerator, UsernameType } from '../utils/UsernameGenerator';
 import { SegmentButton, SegmentButtonItemTuple, SegmentButtonOptions } from '@kit.ArkUI';
 
-const PASSWORD_LENGTH_MIN: number = 4;
-const PASSWORD_LENGTH_MAX: number = 32;
 const PASSWORD_LENGTH_DEFAULT: number = 16;
 const MIN_COUNT_MIN: number = 0;
+
+/** 生成结果与选项组沿用密码项详情的卡片层级。 */
+@Styles
+function generatorCard() {
+  .width('100%').padding(16).borderRadius(12).backgroundColor($r('app.color.vault_detail_surface'))
+}
 
 /** 密码与用户名生成器页签内容组件 */
 @Component
 export struct GeneratorPage {
   @Prop bottomContentInset: number = 0;
-  @State activeSubTabIndexes: number[] = [0];
+  @State @Watch('handleModeChange') activeSubTabIndexes: number[] = [0];
+  // 分段控件会先更新双向绑定，单独提交参数区的动画目标。
+  @State private displayedMode: number = 0;
   @State private subTabOptions: SegmentButtonOptions = SegmentButtonOptions.capsule({
     buttons: [
       { text: $r('app.string.generator_tab_password') },
@@ -47,6 +56,7 @@ export struct GeneratorPage {
   @State minDigits: number = 1;
   @State minSymbols: number = 1;
   private lengthChangePending: boolean = false;
+  private preferences: GeneratorPreferences = new GeneratorPreferences();
 
   // 用户名模式状态
   @State usernameType: UsernameType = UsernameType.EMAIL_ALIAS;
@@ -65,17 +75,60 @@ export struct GeneratorPage {
 
   async aboutToAppear(): Promise<void> {
     this.email = CredentialStore.querySync(EMAIL_KEY);
+    // 在首次生成前恢复规则，避免先按默认值生成一条多余历史。
+    const saved = this.preferences.load();
+    if (saved) {
+      this.displayedMode = saved.mode;
+      this.activeSubTabIndexes = [saved.mode];
+      this.length = saved.length;
+      this.upperOn = saved.upperOn;
+      this.lowerOn = saved.lowerOn;
+      this.digitOn = saved.digitOn;
+      this.symbolOn = saved.symbolOn;
+      this.minDigits = saved.minDigits;
+      this.minSymbols = saved.minSymbols;
+      this.usernameType = saved.usernameType;
+      this.capitalize = saved.capitalize;
+      this.includeNumber = saved.includeNumber;
+    }
     await this.regenerate();
+  }
+
+  aboutToDisappear(): void {
+    this.generationRequestId++;
+    // 拖动滑块过程中离开页面时也保留最终长度。
+    if (this.lengthChangePending) { this.savePreferences(); }
+  }
+
+  /** 鼠标、触屏和键盘共用一次切换；重选当前模式不重复生成或写历史。 */
+  private handleModeChange(): void {
+    const mode = this.activeSubTabIndexes[0];
+    if ((mode !== 0 && mode !== 1) || mode === this.displayedMode) { return; }
+    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+      this.displayedMode = mode;
+    });
+    void this.regenerate();
+  }
+
+  /** 两种模式的参数一起保存，切换模式不覆盖另一组偏好。 */
+  private savePreferences(): void {
+    this.preferences.save({
+      mode: this.displayedMode, length: this.length,
+      upperOn: this.upperOn, lowerOn: this.lowerOn, digitOn: this.digitOn, symbolOn: this.symbolOn,
+      minDigits: this.minDigits, minSymbols: this.minSymbols,
+      usernameType: this.usernameType, capitalize: this.capitalize, includeNumber: this.includeNumber
+    });
   }
 
   /** 依据当前子页签重新生成 */
   async regenerate(): Promise<void> {
+    this.savePreferences();
     const requestId: number = ++this.generationRequestId;
     const task: Promise<void> = this.generationQueue.then(async () => {
       if (requestId !== this.generationRequestId) {
         return;
       }
-      if (this.activeSubTabIndexes[0] === 0) {
+      if (this.displayedMode === 0) {
         await this.regeneratePassword(requestId);
       } else {
         await this.regenerateUsername(requestId);
@@ -234,79 +287,77 @@ export struct GeneratorPage {
   build() {
     Column() {
       // 输出行：生成值 + 生成 + 复制
-      Row() {
+      Row({ space: 8 }) {
         Text(this.output.length > 0 ? this.output : $r('app.string.generator_empty'))
           .layoutWeight(1)
-          .fontSize(18)
+          .fontSize(20).fontWeight(FontWeight.Medium)
+          .fontColor(this.output ? $r('sys.color.font_primary') : $r('app.color.cipher_label_foreground'))
           .fontFamily('monospace')
-          .maxLines(2)
+          .wordBreak(WordBreak.BREAK_ALL).maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         BackgroundErrorIndicator({ source: 'generator' })
 
-        AdaptiveIconButton({
-          icon: $r('app.media.icon_restore'),
-          accessibilityLabel: $r('app.string.accessibility_generate'),
-          barWidth: 40,
-          barHeight: 40,
-          iconWidth: 20,
-          iconHeight: 20,
-          contentPadding: 6,
-          barBottomMargin: 0,
-          onButtonClick: async () => {
-            await this.regenerate();
-          }
-        })
-        AdaptiveIconButton({
-          icon: $r('app.media.icon_copy'),
-          accessibilityLabel: $r('app.string.accessibility_copy_generated'),
-          barWidth: 40,
-          barHeight: 40,
-          iconWidth: 20,
-          iconHeight: 20,
-          contentPadding: 6,
-          barBottomMargin: 0,
-          onButtonClick: async () => {
-            await this.copyOutput();
-          }
-        })
+        CipherFormAction({ label: $r('app.string.accessibility_generate'), icon: $r('app.media.icon_restore'),
+          iconOnly: true, onAction: () => { void this.regenerate(); } })
+        CipherFormAction({ label: $r('app.string.accessibility_copy_generated'), icon: $r('app.media.icon_copy'),
+          iconOnly: true, disabled: !this.output, onAction: () => { void this.copyOutput(); } })
       }
-      .width('100%')
-      .padding(16)
-      .borderRadius(12)
-      .backgroundColor($r('app.color.start_window_background'))
+      .generatorCard()
 
       // 分段切换：密码 / 用户名
       Column() {
         SegmentButton({
           options: this.subTabOptions,
-          selectedIndexes: $activeSubTabIndexes,
-          onItemClicked: async (index: number) => {
-            this.activeSubTabIndexes = [index];
-            await this.regenerate();
-          }
+          selectedIndexes: $activeSubTabIndexes
         })
       }
       .width('100%')
-      .padding({ left: 8, right: 16 })
       .margin({ top: 12, bottom: 12 })
 
-      // 单一滚动容器承载当前模式的选项，短内容也顶对齐，避免被居中或遮挡
-      Scroll() {
-        if (this.activeSubTabIndexes[0] === 0) {
-          this.PasswordControls()
-        } else {
-          this.UsernameControls()
-        }
+      // 两组参数在同一位置交叉淡化，切换后从新分组顶部开始滚动。
+      Stack({ alignContent: Alignment.TopStart }) {
+        ForEach([this.displayedMode], (mode: number) => {
+          Scroll() {
+            if (mode === 0) {
+              this.PasswordControls()
+            } else {
+              this.UsernameControls()
+            }
+          }
+          .scrollBar(BarState.Auto)
+          .scrollable(ScrollDirection.Vertical)
+          .align(Alignment.TopStart)
+          .width('100%').height('100%')
+          .transition(TransitionEffect.opacity(0))
+        }, (mode: number) => `${mode}`)
       }
-      .scrollBar(BarState.Auto)
-      .scrollable(ScrollDirection.Vertical)
-      .align(Alignment.TopStart)
+      .clip(true)
       .width('100%')
       .layoutWeight(1)
     }
     .width('100%')
     .height('100%')
+    .constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH })
     .padding({ left: 16, right: 16 })
+  }
+
+  /** 数字与符号共用步进器，达到长度约束时直接禁用对应按钮。 */
+  @Builder
+  private minimumRow(digits: boolean) {
+    Row({ space: 8 }) {
+      Text(digits ? $r('app.string.password_min_digits') : $r('app.string.password_min_symbols'))
+        .fontSize(14).fontColor($r('app.color.cipher_label_foreground')).layoutWeight(1)
+      CipherFormAction({ iconOnly: true, icon: $r('app.media.icon_minus'),
+        label: digits ? $r('app.string.accessibility_decrease_min_digits') : $r('app.string.accessibility_decrease_min_symbols'),
+        disabled: !(digits ? this.digitOn : this.symbolOn) || (digits ? this.minDigits : this.minSymbols) <= MIN_COUNT_MIN,
+        onAction: () => { void (digits ? this.adjustMinDigits(-1) : this.adjustMinSymbols(-1)); } })
+      Text(`${digits ? this.minDigits : this.minSymbols}`).fontSize(16).fontWeight(FontWeight.Medium)
+        .width(28).textAlign(TextAlign.Center).opacity((digits ? this.digitOn : this.symbolOn) ? 1 : 0.4)
+      CipherFormAction({ iconOnly: true, icon: $r('app.media.icon_add'),
+        label: digits ? $r('app.string.accessibility_increase_min_digits') : $r('app.string.accessibility_increase_min_symbols'),
+        disabled: !(digits ? this.digitOn : this.symbolOn) || this.minDigits + this.minSymbols >= this.length,
+        onAction: () => { void (digits ? this.adjustMinDigits(1) : this.adjustMinSymbols(1)); } })
+    }.width('100%')
   }
 
   @Builder
@@ -317,10 +368,11 @@ export struct GeneratorPage {
         Row() {
           Text($r('app.string.password_length'))
             .fontSize(14)
-            .fontColor('#666666')
+            .fontColor($r('app.color.cipher_label_foreground'))
           Blank()
           Text(`${this.length}`)
             .fontSize(16)
+            .fontColor($r('app.color.cipher_action_foreground'))
             .fontWeight(FontWeight.Medium)
         }
         .width('100%')
@@ -335,7 +387,7 @@ export struct GeneratorPage {
           .width('100%')
           .blockColor($r('app.color.button_background_color'))
           .selectedColor($r('app.color.button_background_color'))
-          .trackColor('#E0E0E0')
+          .trackColor($r('app.color.secondary_button_background_color'))
           .accessibilityText($r('app.string.accessibility_password_length'))
           .onChange(async (value: number, mode: SliderChangeMode) => {
             this.updatePasswordLength(value);
@@ -346,164 +398,23 @@ export struct GeneratorPage {
             }
           })
       }
-      .width('100%')
+      .generatorCard()
 
-      // 字符类型开关（直接引用 this.xxx 以建立状态观察）
-      Row() {
-        Text($r('app.string.password_uppercase'))
-          .fontSize(16)
-          .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.upperOn })
-          .selectedColor($r('app.color.brand_accent_color'))
-          .accessibilityText($r('app.string.password_uppercase'))
-          .onChange(async (on: boolean) => {
-            this.upperOn = on;
-            await this.regenerate();
-          })
-      }
-      .width('100%')
-      .padding({ top: 8, bottom: 8 })
+      Column() {
+        FormSwitchRow({ label: $r('app.string.password_uppercase'), isOn: this.upperOn,
+          onChange: (on: boolean) => { this.upperOn = on; void this.regenerate(); } })
+        FormSwitchRow({ label: $r('app.string.password_lowercase'), isOn: this.lowerOn,
+          onChange: (on: boolean) => { this.lowerOn = on; void this.regenerate(); } })
+        FormSwitchRow({ label: $r('app.string.password_digits'), isOn: this.digitOn,
+          onChange: (on: boolean) => { this.digitOn = on; void this.regenerate(); } })
+        FormSwitchRow({ label: $r('app.string.password_symbols'), isOn: this.symbolOn, lastInSection: true,
+          onChange: (on: boolean) => { this.symbolOn = on; void this.regenerate(); } })
+      }.generatorCard()
 
-      Row() {
-        Text($r('app.string.password_lowercase'))
-          .fontSize(16)
-          .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.lowerOn })
-          .selectedColor($r('app.color.brand_accent_color'))
-          .accessibilityText($r('app.string.password_lowercase'))
-          .onChange(async (on: boolean) => {
-            this.lowerOn = on;
-            await this.regenerate();
-          })
-      }
-      .width('100%')
-      .padding({ top: 8, bottom: 8 })
-
-      Row() {
-        Text($r('app.string.password_digits'))
-          .fontSize(16)
-          .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.digitOn })
-          .selectedColor($r('app.color.brand_accent_color'))
-          .accessibilityText($r('app.string.password_digits'))
-          .onChange(async (on: boolean) => {
-            this.digitOn = on;
-            await this.regenerate();
-          })
-      }
-      .width('100%')
-      .padding({ top: 8, bottom: 8 })
-
-      Row() {
-        Text($r('app.string.password_symbols'))
-          .fontSize(16)
-          .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.symbolOn })
-          .selectedColor($r('app.color.brand_accent_color'))
-          .accessibilityText($r('app.string.password_symbols'))
-          .onChange(async (on: boolean) => {
-            this.symbolOn = on;
-            await this.regenerate();
-          })
-      }
-      .width('100%')
-      .padding({ top: 8, bottom: 8 })
-
-      // 数字最小个数步进
-      Row() {
-        Text($r('app.string.password_min_digits'))
-          .fontSize(16)
-          .layoutWeight(1)
-        Row({ space: 8 }) {
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_minus'),
-            accessibilityLabel: $r('app.string.accessibility_decrease_min_digits'),
-            barWidth: 36,
-            barHeight: 36,
-            iconWidth: 16,
-            iconHeight: 16,
-            contentPadding: 4,
-            barBottomMargin: 0,
-            onButtonClick: async () => {
-              if (this.digitOn) {
-                await this.adjustMinDigits(-1);
-              }
-            }
-          })
-          Text(`${this.minDigits}`)
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .textAlign(TextAlign.Center)
-            .width(40)
-            .opacity(this.digitOn ? 1 : 0.4)
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_add'),
-            accessibilityLabel: $r('app.string.accessibility_increase_min_digits'),
-            barWidth: 36,
-            barHeight: 36,
-            iconWidth: 16,
-            iconHeight: 16,
-            contentPadding: 4,
-            barBottomMargin: 0,
-            onButtonClick: async () => {
-              if (this.digitOn) {
-                await this.adjustMinDigits(1);
-              }
-            }
-          })
-        }
-        .opacity(this.digitOn ? 1 : 0.4)
-      }
-      .width('100%')
-      .padding({ top: 8, bottom: 8 })
-
-      // 符号最小个数步进
-      Row() {
-        Text($r('app.string.password_min_symbols'))
-          .fontSize(16)
-          .layoutWeight(1)
-        Row({ space: 8 }) {
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_minus'),
-            accessibilityLabel: $r('app.string.accessibility_decrease_min_symbols'),
-            barWidth: 36,
-            barHeight: 36,
-            iconWidth: 16,
-            iconHeight: 16,
-            contentPadding: 4,
-            barBottomMargin: 0,
-            onButtonClick: async () => {
-              if (this.symbolOn) {
-                await this.adjustMinSymbols(-1);
-              }
-            }
-          })
-          Text(`${this.minSymbols}`)
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .textAlign(TextAlign.Center)
-            .width(40)
-            .opacity(this.symbolOn ? 1 : 0.4)
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_add'),
-            accessibilityLabel: $r('app.string.accessibility_increase_min_symbols'),
-            barWidth: 36,
-            barHeight: 36,
-            iconWidth: 16,
-            iconHeight: 16,
-            contentPadding: 4,
-            barBottomMargin: 0,
-            onButtonClick: async () => {
-              if (this.symbolOn) {
-                await this.adjustMinSymbols(1);
-              }
-            }
-          })
-        }
-        .opacity(this.symbolOn ? 1 : 0.4)
-      }
-      .width('100%')
-      .padding({ top: 8, bottom: 8 })
+      Column({ space: 12 }) {
+        this.minimumRow(true)
+        this.minimumRow(false)
+      }.generatorCard()
 
       // 底部避让
       Row()
@@ -511,7 +422,7 @@ export struct GeneratorPage {
         .height(this.bottomContentInset)
     }
     .width('100%')
-    .padding({ left: 8, right: 20, top: 8, bottom: 16 })
+    .padding({ bottom: 16 })
   }
 
   @Builder
@@ -521,7 +432,7 @@ export struct GeneratorPage {
       Column({ space: 8 }) {
         Text($r('app.string.username_type'))
           .fontSize(14)
-          .fontColor('#666666')
+          .fontColor($r('app.color.cipher_label_foreground'))
           .width('100%')
         AppDropdown({
           options: this.usernameTypeOptions,
@@ -533,13 +444,13 @@ export struct GeneratorPage {
           }
         })
       }
-      .width('100%')
+      .generatorCard()
 
       if (this.usernameType === UsernameType.EMAIL_ALIAS) {
         Column({ space: 8 }) {
           Text($r('app.string.username_email'))
             .fontSize(14)
-            .fontColor('#666666')
+            .fontColor($r('app.color.cipher_label_foreground'))
             .width('100%')
           TextInput({ text: this.email, placeholder: $r('app.string.username_email_placeholder') })
             .accessibilityText($r('app.string.username_email'))
@@ -554,37 +465,14 @@ export struct GeneratorPage {
               await this.regenerate();
             })
         }
-        .width('100%')
+        .generatorCard()
       } else {
-        Row() {
-          Text($r('app.string.username_capitalize'))
-            .fontSize(16)
-            .layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.capitalize })
-            .selectedColor($r('app.color.brand_accent_color'))
-            .accessibilityText($r('app.string.username_capitalize'))
-            .onChange(async (on: boolean) => {
-              this.capitalize = on;
-              await this.regenerate();
-            })
-        }
-        .width('100%')
-        .padding({ top: 8, bottom: 8 })
-
-        Row() {
-          Text($r('app.string.username_include_number'))
-            .fontSize(16)
-            .layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.includeNumber })
-            .selectedColor($r('app.color.brand_accent_color'))
-            .accessibilityText($r('app.string.username_include_number'))
-            .onChange(async (on: boolean) => {
-              this.includeNumber = on;
-              await this.regenerate();
-            })
-        }
-        .width('100%')
-        .padding({ top: 8, bottom: 8 })
+        Column() {
+          FormSwitchRow({ label: $r('app.string.username_capitalize'), isOn: this.capitalize,
+            onChange: (on: boolean) => { this.capitalize = on; void this.regenerate(); } })
+          FormSwitchRow({ label: $r('app.string.username_include_number'), isOn: this.includeNumber, lastInSection: true,
+            onChange: (on: boolean) => { this.includeNumber = on; void this.regenerate(); } })
+        }.generatorCard()
       }
 
       // 底部避让
@@ -593,6 +481,6 @@ export struct GeneratorPage {
         .height(this.bottomContentInset)
     }
     .width('100%')
-    .padding({ left: 8, right: 20, top: 8, bottom: 16 })
+    .padding({ bottom: 16 })
   }
 }

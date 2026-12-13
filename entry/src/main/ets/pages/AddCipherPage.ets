@@ -1,11 +1,12 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { CipherFolderField } from '../component/CipherFolderField';
+import { CIPHER_CONTENT_WIDTH, CIPHER_FADE_IN, CipherHeading, CipherSection } from '../component/CipherForm';
 import { DataPreferences } from '@abner/datastore';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppToast } from '../utils/AppToast';
 import { TotpEditItem } from '../component/TotpEditItem';
 import { CustomFieldEditItem } from '../component/CustomFieldEditItem';
-import { AdaptiveIconButton, AdaptiveTextButton } from '../component/AdaptiveButton';
+import { CipherFormAction } from '../component/CipherFormAction';
 import { GeneratorPanel, GeneratorPanelMode } from '../component/GeneratorPanel';
 import { AddCipherParams, CipherDetailMode, CipherDetailParams, CipherField } from '../model/CipherModels';
 import { EntryRouter } from '../../../../EntryRouter';
@@ -58,7 +59,6 @@ export struct AddCipherPage {
 
   aboutToDisappear(): void {
     DetailLeaveGuard.unregister(this.leaveHandler);
-    // 旋转跨栈迁移会销毁本页，随之关闭未决确认框（等同取消）
     this.confirmController.close();
   }
 
@@ -178,27 +178,22 @@ export struct AddCipherPage {
     })
   }
 
+  /** 创建和详情使用一致的分组名称。 */
+  private sectionTitle(): Resource {
+    if (this.cipherType === CipherItemType.CARD) { return $r('app.string.cipher_card_info'); }
+    if (this.cipherType === CipherItemType.IDENTITY) { return $r('app.string.vault_type_identity'); }
+    return $r('app.string.cipher_login_info');
+  }
+
   build() {
     NavDestination() {
       Scroll() {
         Column() {
-          // 名称
-          Text($r('app.string.cipher_item_name'))
-            .fontSize(14)
-            .fontColor($r('app.color.cipher_label_foreground'))
-            .margin({
-              left: 16,
-              right: 16,
-              top: 20,
-              bottom: 4
-            })
-          TextInput()
-            .accessibilityText($r('app.string.cipher_item_name'))
-            .onChange((v: string) => {
-              this.viewModel.name = v;
+          CipherHeading({ type: this.cipherType, name: this.viewModel.name, editable: true,
+            onNameChange: (name: string) => {
+              this.viewModel.name = name;
               this.canSave();
-            })
-            .margin({ left: 16, right: 16 })
+            } })
 
           // 文件夹归属与密码项一起保存，异步选项不影响表单脏状态。
           Column() {
@@ -208,8 +203,72 @@ export struct AddCipherPage {
               onFolderDeleted: (folderId: string) => { this.handleFolderDeleted(folderId); },
               onChange: (folderId: string | null) => { this.viewModel.folderId = folderId; }
             })
-          }.padding({ left: 16, right: 16, top: 12 })
+          }.padding(16).margin({ bottom: 16 })
 
+          if (this.cipherType === CipherItemType.NOTE) {
+            Text($r('app.string.vault_type_note')).fontSize(16).fontWeight(FontWeight.Medium)
+              .padding(16).margin({ bottom: 16 })
+          } else {
+            this.typeSection()
+          }
+          if (this.cipherType === CipherItemType.LOGIN) {
+            CipherSection({ title: $r('app.string.cipher_website') }) {
+              TextInput({ text: this.viewModel.loginUri.uri ?? '', placeholder: $r('app.string.cipher_website_example') })
+                .accessibilityText($r('app.string.cipher_website'))
+                .onChange((value: string) => { this.viewModel.loginUri.uri = value; })
+            }
+          }
+          this.customFieldsSection()
+          CipherSection({ title: $r('app.string.cipher_notes') }) {
+            TextArea({ text: this.viewModel.notes })
+              .accessibilityText($r('app.string.cipher_notes'))
+              .constraintSize({ minHeight: 80 })
+              .onChange((v: string) => { this.viewModel.notes = v; })
+          }
+        }
+        .width('100%').constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH })
+        .padding({ left: 16, right: 16, bottom: 16 })
+      }
+      .width('100%').height('100%').align(Alignment.Top)
+      .scrollable(ScrollDirection.Vertical)
+      .transition(this.isSplitView ? CIPHER_FADE_IN : TransitionEffect.IDENTITY)
+    }
+    .title($r('app.string.cipher_add_title'))
+    .menus([this.ConfirmBtn])
+    .hideBackButton(this.isSplitView)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pathInfos = ctx.pathStack;
+      const param = ctx.pathInfo.param as AddCipherParams;
+      if (param) {
+        this.viewModel.symmetricKey = param.symmetricKey;
+        this.cipherType = param.type;
+        this.viewModel.type = param.type;
+        this.viewModel.folderId = param.folderId || null;
+      }
+      this.initialViewModelSnapshot = JSON.stringify(this.viewModel);
+      DetailLeaveGuard.register(this.leaveHandler);
+    })
+    .onBackPressed((): boolean => {
+      if (this.hasUnsavedChanges()) {
+        this.showDiscardConfirm(() => {
+          DetailRouter.closeDetail();
+        });
+        return true;
+      }
+      if (this.pathInfos.getAllPathName().length > 0) {
+        DetailRouter.closeDetail();
+        return true;
+      }
+      return false;
+    })
+    .bindSheet($$this.showGenSheet, this.generatorSheet,
+      { detents: [SheetSize.LARGE], showClose: true })
+  }
+
+  /** 类型字段保留创建时的输入校验和生成器。 */
+  @Builder
+  private typeSection() {
+    CipherSection({ title: this.sectionTitle(), insetFields: true }) {
           if (this.cipherType == CipherItemType.LOGIN) {
             // 用户名
             Row() {
@@ -225,16 +284,10 @@ export struct AddCipherPage {
                   this.loginUsername = v;
                   this.viewModel.loginItem.username = v;
                 })
-              AdaptiveIconButton({
-                icon: $r('app.media.icon_password'),
-                accessibilityLabel: $r('app.string.accessibility_generate'),
-                barWidth: 32,
-                barHeight: 32,
-                iconWidth: 20,
-                iconHeight: 20,
-                contentPadding: 4,
-                barBottomMargin: 0,
-                onButtonClick: () => {
+              CipherFormAction({
+                label: $r('app.string.accessibility_generate'), icon: $r('app.media.icon_password'),
+                iconOnly: true, disabled: this.isSubmitting,
+                onAction: () => {
                   this.genMode = GeneratorPanelMode.USERNAME;
                   this.showGenSheet = true;
                 }
@@ -243,8 +296,8 @@ export struct AddCipherPage {
             .margin({
               left: 16,
               right: 16,
-              top: 20,
-              bottom: 8
+              top: 12,
+              bottom: 0
             })
 
             // 密码
@@ -262,16 +315,10 @@ export struct AddCipherPage {
                   this.loginPassword = v;
                   this.viewModel.loginItem.password = v;
                 })
-              AdaptiveIconButton({
-                icon: $r('app.media.icon_password'),
-                accessibilityLabel: $r('app.string.accessibility_generate'),
-                barWidth: 32,
-                barHeight: 32,
-                iconWidth: 20,
-                iconHeight: 20,
-                contentPadding: 4,
-                barBottomMargin: 0,
-                onButtonClick: () => {
+              CipherFormAction({
+                label: $r('app.string.accessibility_generate'), icon: $r('app.media.icon_password'),
+                iconOnly: true, disabled: this.isSubmitting,
+                onAction: () => {
                   this.genMode = GeneratorPanelMode.PASSWORD;
                   this.showGenSheet = true;
                 }
@@ -280,26 +327,9 @@ export struct AddCipherPage {
             .margin({
               left: 16,
               right: 16,
-              top: 20,
-              bottom: 8
+              top: 12,
+              bottom: 0
             })
-
-            // 网站
-            Text($r('app.string.cipher_website'))
-              .fontSize(14)
-              .fontColor($r('app.color.cipher_label_foreground'))
-              .margin({
-                left: 16,
-                right: 16,
-                top: 12,
-                bottom: 4
-              })
-            TextInput({ placeholder: $r('app.string.cipher_website_example') })
-              .accessibilityText($r('app.string.cipher_website'))
-              .onChange((v: string) => {
-                this.viewModel.loginUri.uri = v;
-              })
-              .margin({ left: 16, right: 16 })
 
             // TOTP两步验证
             TotpEditItem({
@@ -721,32 +751,14 @@ export struct AddCipherPage {
               .type(InputType.NUMBER_PASSWORD)
           }
 
-          // 备注
-          Text($r('app.string.cipher_notes'))
-            .fontSize(14)
-            .fontColor($r('app.color.cipher_label_foreground'))
-            .margin({
-              left: 16,
-              right: 16,
-              top: 12,
-              bottom: 4
-            })
-          TextArea({ text: this.viewModel.notes })
-            .accessibilityText($r('app.string.cipher_notes'))
-            .constraintSize({ minHeight: 80 })
-            .onChange((v: string) => {
-              this.viewModel.notes = v;
-            })
-            .margin({ left: 16, right: 16, bottom: 24 })
+    }
+  }
 
-          // 自定义字段区块：所有 cipher 类型共用，与新增密码项主流程一致
-          Text($r('app.string.cipher_custom_fields'))
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .margin({ left: 16, right: 16, top: 16, bottom: 8 })
-
+  /** 新建时也将自定义字段排在备注之前。 */
+  @Builder
+  private customFieldsSection() {
+    CipherSection({ title: $r('app.string.cipher_custom_fields') }) {
           ForEach(this.viewModel.fields, (field: CipherField) => {
-            Column() {
               CustomFieldEditItem({
                 field: field,
                 onNameChange: (v: string) => {
@@ -765,8 +777,6 @@ export struct AddCipherPage {
                   this.viewModel.fields = this.viewModel.fields.filter(f => f !== field);
                 }
               })
-            }
-            .padding({ left: 16, right: 16 })
           }, (field: CipherField) => field.itemId ?? field.name)
 
           Row({ space: 8 }) {
@@ -780,55 +790,16 @@ export struct AddCipherPage {
             })
               .layoutWeight(1)
 
-            AdaptiveTextButton({
-              text: $r('app.string.cipher_add_field'),
-              barWidth: 120,
-              barHeight: 40,
-              fontSize: 14,
-              barBottomMargin: 0,
-              onButtonClick: () => {
+            CipherFormAction({
+              label: $r('app.string.cipher_add_field'), icon: $r('app.media.icon_add'), disabled: this.isSubmitting,
+              onAction: () => {
                 this.viewModel.addField(this.newFieldType);
                 this.viewModel.fields = [...this.viewModel.fields];
               }
             })
           }
-          .margin({ left: 16, right: 16, top: 8, bottom: 24 })
-
-        }
-        .width('100%')
-      }
-      .scrollable(ScrollDirection.Vertical)
+          .margin({ top: 8 })
     }
-    .title($r('app.string.cipher_add_title'))
-    .menus([this.ConfirmBtn])
-    .hideBackButton(this.isSplitView)
-    .onReady((ctx: NavDestinationContext) => {
-      this.pathInfos = ctx.pathStack;
-      const param = ctx.pathInfo.param as AddCipherParams;
-      if (param) {
-        this.viewModel.symmetricKey = param.symmetricKey;
-        this.cipherType = param.type;
-        this.viewModel.type = param.type;
-        this.viewModel.folderId = param.folderId || null;
-      }
-      this.initialViewModelSnapshot = JSON.stringify(this.viewModel);
-      DetailLeaveGuard.register(this.leaveHandler);
-    })
-    .onBackPressed((): boolean => {
-      if (this.hasUnsavedChanges()) {
-        this.showDiscardConfirm(() => {
-          DetailRouter.closeDetail();
-        });
-        return true;
-      }
-      if (this.pathInfos.getAllPathName().length > 0) {
-        DetailRouter.closeDetail();
-        return true;
-      }
-      return false;
-    })
-    .bindSheet($$this.showGenSheet, this.generatorSheet,
-      { detents: [SheetSize.LARGE], showClose: true })
   }
 
   private canSave() {
@@ -880,10 +851,12 @@ export struct AddCipherPage {
         const params: CipherDetailParams = {
           cipher: createdCipher,
           symmetricKey: this.viewModel.symmetricKey,
-          initialMode: CipherDetailMode.VIEW
+          initialMode: CipherDetailMode.VIEW,
+          fadeInOnOpen: this.isSplitView,
+          previewCreatedItem: true
         };
         // 替换当前栈的新建页，单栏和分栏均停留在查看页，返回时不会重新打开已提交的表单。
-        this.pathInfos.replacePath({ name: EntryRouter.CipherDetailPage, param: params });
+        this.pathInfos.replacePath({ name: EntryRouter.CipherDetailPage, param: params }, !this.isSplitView);
       } else if (this.viewModel.errorMessage && this.viewModel.errorMessage.length > 0) {
         if (this.viewModel.submitError) {
           AppErrorDialog.showError(this.getUIContext(), this.viewModel.submitError, $r('app.string.error_save_failed'));

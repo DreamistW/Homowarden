@@ -3,7 +3,9 @@ import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { Logger } from '@nzy/logger';
 import { GeneratorDatabaseUtil, GENERATOR_HISTORY_TABLE } from '../utils/GeneratorDatabaseUtil';
 import { GeneratorHistoryItem, GeneratorRecordType } from '../model/GeneratorHistoryModel';
-import { AdaptiveIconButton } from '../component/AdaptiveButton';
+import { CipherFormAction } from '../component/CipherFormAction';
+import { CIPHER_CONTENT_WIDTH } from '../component/CipherForm';
+import { SEARCH_MOTION } from '../component/ListMotion';
 import { AppToast } from '../utils/AppToast';
 import { DetailRouter } from '../utils/DetailRouter';
 import { ConfirmDialog } from '../component/ConfirmDialog';
@@ -29,6 +31,16 @@ struct GeneratorHistory {
   private isPageActive: boolean = false;
   private appearanceGeneration: number = 0;
   private historyLoadGeneration: number = 0;
+
+  /** 标题栏从空选择开始，长按则预选当前记录。 */
+  private selectionAction(): NavigationMenuItem {
+    return {
+      value: this.inSelectionMode ? $r('app.string.share_history_exit_selection') : $r('app.string.share_history_select'),
+      icon: this.inSelectionMode ? $r('app.media.icon_cancel') : $r('app.media.icon_multi_select'),
+      isEnabled: this.inSelectionMode || this.historyList.length > 0,
+      action: () => this.inSelectionMode ? this.exitSelectionMode() : this.enterSelectionMode()
+    };
+  }
 
   clearBtn: NavigationMenuItem = {
     value: $r('app.string.generator_history_clear'),
@@ -198,9 +210,11 @@ struct GeneratorHistory {
   }
 
   // 长按进入多选模式并预选当前项目
-  private enterSelectionMode(item: GeneratorHistoryItem): void {
-    this.inSelectionMode = true;
-    this.selectedIds = [item.id];
+  private enterSelectionMode(item?: GeneratorHistoryItem): void {
+    this.getUIContext().animateTo(SEARCH_MOTION, () => {
+      this.inSelectionMode = true;
+      this.selectedIds = item ? [item.id] : [];
+    });
   }
 
   // 切换某条记录的选中状态
@@ -234,8 +248,10 @@ struct GeneratorHistory {
 
   // 退出多选模式并清空选择
   private exitSelectionMode(): void {
-    this.inSelectionMode = false;
-    this.selectedIds = [];
+    this.getUIContext().animateTo(SEARCH_MOTION, () => {
+      this.inSelectionMode = false;
+      this.selectedIds = [];
+    });
   }
 
   // 已选记录数量文案
@@ -280,7 +296,7 @@ struct GeneratorHistory {
       Column() {
         if (this.historyList.length > 0) {
           // 历史记录列表
-          List({ space: 8 }) {
+          List({ space: 12 }) {
             ForEach(this.historyList, (item: GeneratorHistoryItem) => {
               ListItem() {
                 this.HistoryItemBuilder(item);
@@ -289,13 +305,15 @@ struct GeneratorHistory {
           }
           .width('100%')
           .layoutWeight(1)
-          .padding({ left: 16, right: 16, top: 12 })
+          .padding({ left: 16, right: 16, top: 12 }).contentEndOffset(16)
         } else {
           // 空状态占位
           Column() {
+            Image($r('app.media.icon_history')).width(56).height(56).accessibilityLevel('no')
+              .fillColor($r('app.color.cipher_label_foreground')).margin({ bottom: 16 })
             Text($r('app.string.generator_history_empty'))
               .fontSize(16)
-              .fontColor('#999999')
+              .fontColor($r('app.color.cipher_label_foreground'))
           }
           .width('100%')
           .layoutWeight(1)
@@ -304,15 +322,17 @@ struct GeneratorHistory {
 
         // 多选模式下的底部操作栏
         if (this.inSelectionMode) {
-          this.SelectionBarBuilder()
+          Column() { this.SelectionBarBuilder() }
+            .width('100%').padding({ left: 16, right: 16, bottom: 12 })
+            .transition(TransitionEffect.opacity(0).combine(TransitionEffect.translate({ y: 8 })))
         }
 
       }
-      .width('100%')
+      .width('100%').constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH })
       .height('100%')
     }
     .title($r('app.string.generator_history_title'))
-    .menus(this.inSelectionMode ? [] : [this.clearBtn])
+    .menus(this.inSelectionMode ? [this.selectionAction()] : [this.selectionAction(), this.clearBtn])
     .hideBackButton(this.isSplitView)
     .onReady((ctx: NavDestinationContext) => {
       this.pathInfos = ctx.pathStack;
@@ -358,73 +378,47 @@ struct GeneratorHistory {
   // 单条历史记录卡片
   @Builder
   HistoryItemBuilder(item: GeneratorHistoryItem) {
-    Row() {
-      if (this.inSelectionMode) {
-        this.SelectionIndicator(item)
-      }
-
-      Column({ space: 6 }) {
+    Column({ space: 12 }) {
         Row({ space: 6 }) {
+          if (this.inSelectionMode) {
+            this.SelectionIndicator(item)
+          }
           Text(item.type === GeneratorRecordType.PASSWORD ?
             $r('app.string.generator_history_type_password') :
             $r('app.string.generator_history_type_username'))
-            .fontSize(11)
-            .fontColor('#666666')
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(4)
-            .backgroundColor('#F0F0F0')
+            .fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.cipher_action_foreground'))
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .borderRadius(12).backgroundColor($r('app.color.vault_icon_background'))
           Text(HistoryTimeFormatter.format(item.timestamp))
-            .fontSize(12)
-            .fontColor('#999999')
-        }
+            .fontSize(13).layoutWeight(1).textAlign(TextAlign.End)
+            .fontColor($r('app.color.cipher_label_foreground'))
+        }.width('100%')
 
         Text(item.content)
           .fontSize(16)
           .fontFamily('monospace')
-          .maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .wordBreak(WordBreak.BREAK_ALL)
           .align(Alignment.Start)
           .width('100%')
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-
       if (!this.inSelectionMode) {
-        Row({ space: 4 }) {
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_copy'),
-            accessibilityLabel: $r('app.string.accessibility_copy_generated'),
-            barWidth: 36,
-            barHeight: 36,
-            iconWidth: 18,
-            iconHeight: 18,
-            contentPadding: 4,
-            barBottomMargin: 0,
-            onButtonClick: () => {
-              this.copyContent(item.content);
-            }
-          })
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_delete'),
-            accessibilityLabel: $r('app.string.common_delete'),
-            barWidth: 36,
-            barHeight: 36,
-            iconWidth: 18,
-            iconHeight: 18,
-            contentPadding: 4,
-            barBottomMargin: 0,
-            onButtonClick: () => {
-              this.requestDelete(item);
-            }
-          })
-        }
+        Row({ space: 8 }) {
+          Blank()
+          CipherFormAction({ iconOnly: true, icon: $r('app.media.icon_copy'),
+            label: $r('app.string.accessibility_copy_generated'), onAction: () => { void this.copyContent(item.content); } })
+          CipherFormAction({ iconOnly: true, icon: $r('app.media.icon_delete'),
+            label: $r('app.string.common_delete'), onAction: () => { this.requestDelete(item); } })
+        }.width('100%').transition(TransitionEffect.opacity(0))
       }
     }
     .width('100%')
     .padding(16)
-    .borderRadius(8)
+    .borderRadius(12).borderWidth(1)
+    .borderColor(this.isSelected(item.id) ? $r('app.color.main_nav_selected') : Color.Transparent)
     .backgroundColor(this.inSelectionMode && this.isSelected(item.id) ?
-      '#1A2777DA' : $r('app.color.start_window_background'))
+      $r('app.color.vault_selected_background') : $r('app.color.vault_detail_surface'))
+    .hoverEffect(this.inSelectionMode ? HoverEffect.Highlight : HoverEffect.None)
+    .focusable(this.inSelectionMode)
     .accessibilityGroup(this.inSelectionMode)
     .accessibilitySelected(this.isSelected(item.id))
     .onClick(() => {

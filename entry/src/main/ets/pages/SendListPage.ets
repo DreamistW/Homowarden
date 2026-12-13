@@ -6,6 +6,7 @@ import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
 import { AppToast } from '../utils/AppToast';
+import { SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
 
 /** “全部”是界面筛选值，不与服务端 Send 类型重叠。 */
 const ALL_SEND_TYPES = -1;
@@ -15,6 +16,7 @@ const ALL_SEND_TYPES = -1;
  */
 @Component
 export struct SendListPage {
+  @Prop selectedId: string = '';
   @Prop bottomContentInset: number = 0;
   @Prop pullToRefreshEnabled: boolean = false;
   @Prop @Watch('handleActiveChanged') isActive: boolean = false;
@@ -258,45 +260,47 @@ export struct SendListPage {
 
   @Builder
   sendRow(item: SendSummary) {
-    Column() {
+    Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
-        Image(item.type === SendType.FILE ? $r('app.media.icon_send_attachment') : $r('app.media.icon_cipher_note'))
-          .width(28)
-          .height(28)
-          .objectFit(ImageFit.Contain)
-          .accessibilityText(item.type === SendType.FILE ? $r('app.string.send_filter_file') :
-            (item.type === SendType.TEXT ? $r('app.string.send_field_text') : $r('app.string.common_unknown')))
+        Stack() {
+          Image(item.type === SendType.FILE ? $r('app.media.icon_send_attachment') : $r('app.media.icon_cipher_note'))
+            .width(22).height(22).objectFit(ImageFit.Contain)
+            .accessibilityText(item.type === SendType.FILE ? $r('app.string.send_filter_file') :
+              (item.type === SendType.TEXT ? $r('app.string.send_field_text') : $r('app.string.common_unknown')))
+        }.width(36).height(36).borderRadius(10).backgroundColor($r('app.color.vault_icon_background'))
 
         Column({ space: 2 }) {
           Text(this.displayName(item))
             .fontSize(16)
+            .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.send_text_primary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
-          Text(this.statusText(item))
-            .fontSize(12)
-            .fontColor(this.statusColor(item))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Row({ space: 6 }) {
+            Circle().width(6).height(6).fill(this.statusColor(item)).accessibilityLevel('no')
+            Text(this.statusText(item)).fontSize(14).fontColor($r('app.color.cipher_label_foreground'))
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          }.width('100%')
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        Text('›')
-          .fontSize(20)
-          .fontColor($r('app.color.send_text_secondary'))
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16)
+          .fontColor([$r('app.color.cipher_label_foreground')])
           .accessibilityLevel('no')
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
-      .padding({ top: 12, bottom: 12 })
-
-      Divider()
-        .color($r('app.color.send_divider'))
-        .strokeWidth(0.5)
     }
     .width('100%')
+    .buttonStyle(ButtonStyleMode.TEXTUAL)
+    .padding({ top: 12, bottom: 12, left: 14, right: 14 }).borderRadius(12)
+    .borderWidth(1).borderColor(this.selectedId === item.id ? $r('app.color.main_nav_selected') : Color.Transparent)
+    .backgroundColor(this.selectedId === item.id ? $r('app.color.vault_selected_background') :
+      $r('app.color.vault_detail_surface'))
+    .hoverEffect(HoverEffect.Highlight)
+    .accessibilitySelected(this.selectedId === item.id)
     .accessibilityGroup(true)
     .onClick(() => {
       // 只传 ID；详情页读取记录后判断是否支持编辑。
@@ -323,8 +327,10 @@ export struct SendListPage {
 
       Search({ value: this.searchText, placeholder: $r('app.string.send_search_placeholder') })
         .onChange((value: string) => {
-          this.searchText = value;
-          this.applyFilter();
+          this.getUIContext().animateTo(SEARCH_MOTION, () => {
+            this.searchText = value;
+            this.applyFilter();
+          });
         })
         .layoutWeight(1)
     }
@@ -335,7 +341,7 @@ export struct SendListPage {
   /** 空列表也保留滚动容器，使单栏下拉刷新始终可用。 */
   @Builder
   private listContent() {
-    List() {
+    List({ space: 8 }) {
       if (this.visibleItems.length === 0 && !this.isPullRefreshing) {
         ListItem() {
           if (this.isLoading) {
@@ -349,7 +355,7 @@ export struct SendListPage {
         ForEach(this.visibleItems, (item: SendSummary) => {
           ListItem() {
             this.sendRow(item)
-          }
+          }.transition(SEARCH_TRANSITION)
           // 收到新摘要时重建同 ID 行，避免保留旧名称或状态。
         }, (item: SendSummary) => `${item.id}:${this.listRevision}`)
       }
@@ -373,7 +379,7 @@ export struct SendListPage {
         .layoutWeight(1)
       } else {
         Column() {
-          if (this.isLoading) {
+          if (this.isLoading && this.visibleItems.length === 0) {
             this.loadingContent()
           } else {
             this.listContent()

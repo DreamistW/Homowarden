@@ -1,9 +1,10 @@
 import { AppDropdown } from './AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
-import { CIPHER_DETAIL_VIEW_ROW_HEIGHT } from '../utils/Constants';
+import { CIPHER_DETAIL_VIEW_ROW_HEIGHT, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
 
 @Component
 export struct CipherDetailDropdownItem {
+  @Consume('cipherDetailStackLabels') stackLabels: boolean;
   // 文本标题
   @Prop label: ResourceStr;
   // 显示文本内容
@@ -27,11 +28,12 @@ export struct CipherDetailDropdownItem {
   }
 
   build() {
-    Row() {
+    Flex({ direction: this.stackLabels ? FlexDirection.Column : FlexDirection.Row,
+      alignItems: this.stackLabels ? ItemAlign.Start : ItemAlign.Center }) {
       Text(this.label)
         .fontSize(14)
         .fontColor($r('app.color.cipher_label_foreground'))
-        .width(112)
+        .width(this.stackLabels ? '100%' : 112)
 
       if (this.isEditable) {
         // 编辑模式：显示下拉菜单
@@ -47,17 +49,20 @@ export struct CipherDetailDropdownItem {
             }
           })
         }
-        .layoutWeight(1)
-        .margin({ left: 16, right: 16 })
+        .width(this.stackLabels ? '100%' : undefined)
+        .layoutWeight(this.stackLabels ? 0 : 1)
+        .margin({ top: this.stackLabels ? 2 : 0 })
+        .transition(TransitionEffect.opacity(0))
       } else {
         // 非编辑模式：显示文本
         Text(this.content)
-          .fontSize(14)
-          .layoutWeight(1)
+          .fontSize(16)
+          .flexGrow(this.stackLabels ? 0 : 1)
+          .margin({ top: this.stackLabels ? 2 : 0 })
       }
     }
     .width('100%')
     .constraintSize({ minHeight: this.isEditable ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
-    .padding({ top: 8, bottom: 8 })
+    .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING, bottom: CIPHER_DETAIL_VIEW_ROW_PADDING })
   }
 }

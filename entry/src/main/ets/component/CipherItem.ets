@@ -18,9 +18,24 @@ export enum CipherCopyField {
   ADDRESS = 7
 }
 
+/** 密码库列表和详情共用相同的条目类型图标。 */
+export function cipherTypeIcon(type: CipherItemType): Resource {
+  switch (type) {
+    case CipherItemType.LOGIN: return $r('app.media.icon_cipher_login');
+    case CipherItemType.NOTE: return $r('app.media.icon_cipher_note');
+    case CipherItemType.CARD: return $r('app.media.icon_cipher_card');
+    case CipherItemType.IDENTITY: return $r('app.media.icon_cipher_identity');
+    default: return $r('app.media.icon_cipher_unknown');
+  }
+}
+
 @Component
 export struct CipherItem {
   cipher: Cipher = {} as Cipher;
+  @Prop isCurrentDetail: boolean = false;
+  @Prop dense: boolean = false;
+  // 悬停由整行管理，指针移到菜单或卡片边缘时保持同一底色。
+  @State private hovered: boolean = false;
   onTap?: () => void;
   onCopyField?: (field: CipherCopyField) => void;
   onEdit?: () => void;
@@ -30,27 +45,18 @@ export struct CipherItem {
 
   @Builder
   CipherTypeIcon() {
-    Image(this.getTypeIcon())
-      .width(28)
-      .height(28)
-      .objectFit(ImageFit.Contain)
-      .margin({ right: 12 })
-      .accessibilityLevel('no')
-  }
-
-  private getTypeIcon(): Resource {
-    switch (this.cipher.type) {
-      case CipherItemType.LOGIN:
-        return $r('app.media.icon_cipher_login');
-      case CipherItemType.NOTE:
-        return $r('app.media.icon_cipher_note');
-      case CipherItemType.CARD:
-        return $r('app.media.icon_cipher_card');
-      case CipherItemType.IDENTITY:
-        return $r('app.media.icon_cipher_identity');
-      default:
-        return $r('app.media.icon_cipher_unknown');
+    Stack() {
+      Image(cipherTypeIcon(this.cipher.type))
+        .width(22)
+        .height(22)
+        .objectFit(ImageFit.Contain)
     }
+    .width(36)
+    .height(36)
+    .borderRadius(9)
+    .backgroundColor($r('app.color.vault_icon_background'))
+    .margin({ right: 12 })
+    .accessibilityLevel('no')
   }
 
   private getDisplayName(): ResourceStr {
@@ -143,31 +149,38 @@ export struct CipherItem {
 
   build() {
     Row() {
-      Row() {
-        // 类型图标
-        this.CipherTypeIcon()
+      Button({ type: ButtonType.Normal }) {
+        Row() {
+          this.CipherTypeIcon()
+          Column() {
+            Text(this.getDisplayName())
+              .fontSize(16)
+              .fontColor($r('sys.color.font_primary'))
+              .fontWeight(FontWeight.Medium)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-        // 内容区域
-        Column() {
-          Text(this.getDisplayName())
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-          Text(this.getDisplaySubtitle())
-            .fontSize(14)
-            .fontColor('#666666')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 2 })
+            Text(this.getDisplaySubtitle())
+              .fontSize(14)
+              .fontColor($r('app.color.cipher_label_foreground'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .margin({ top: 2 })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
+      .buttonStyle(ButtonStyleMode.TEXTUAL)
+      .hoverEffect(HoverEffect.None)
+      .backgroundColor(Color.Transparent)
+      .padding({ left: 10, right: 4, top: this.dense ? 8 : 12, bottom: this.dense ? 8 : 12 })
+      .constraintSize({ minHeight: this.dense ? 56 : 64 })
       .layoutWeight(1)
-      .alignItems(VerticalAlign.Center)
       .accessibilityGroup(true)
+      .accessibilitySelected(this.isCurrentDetail)
       .onClick(() => {
         this.onTap?.();
       })
@@ -176,12 +189,13 @@ export struct CipherItem {
         Text('\u22ee')
           .fontSize(24)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.brand_accent_color'))
+          .fontColor($r('sys.color.icon_primary'))
       }
       .type(ButtonType.Circle)
       .buttonStyle(ButtonStyleMode.TEXTUAL)
-      .width(40)
-      .height(40)
+      .hoverEffect(HoverEffect.None)
+      .width(44)
+      .height(44)
       .padding(0)
       .accessibilityText($r('app.string.vault_item_menu'))
       .bindMenu(this.ContextMenuBuilder, {
@@ -190,8 +204,13 @@ export struct CipherItem {
       })
     }
     .width('100%')
-    .padding(16)
-    .borderRadius(8)
+    .padding({ left: 4, right: 4 })
+    .borderRadius(10)
+    .borderWidth(1)
+    .borderColor(this.isCurrentDetail ? $r('app.color.main_nav_selected') : Color.Transparent)
+    .backgroundColor(this.isCurrentDetail ? $r('app.color.vault_selected_background') :
+      this.hovered ? $r('app.color.translucent_button_background') : Color.Transparent)
+    .onHover((hovered: boolean) => { this.hovered = hovered; })
     .margin({ bottom: 4 })
     .bindContextMenu(this.ContextMenuBuilder, ResponseType.RightClick, {
       backgroundColor: $r('app.color.menu_background_color'),

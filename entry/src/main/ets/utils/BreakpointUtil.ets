@@ -3,6 +3,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 const DOMAIN = 0x0000;
 const MEDIUM_WIDTH = 600;
 const LARGE_WIDTH = 840;
+// 扣除侧栏与分隔线后，所有模块的列表和详情平分剩余宽度。
+export const SIDE_RAIL_WIDTH = 80;
+export const PANE_DIVIDER_WIDTH = 1;
 
 /** 应用内容区宽度对应的响应式断点 */
 export enum Breakpoint {
@@ -20,6 +23,7 @@ export enum Orientation {
 /** 维护自适应布局所需的断点、方向和分栏状态 */
 export class BreakpointUtil {
   private static lastState: string = '';
+  private static viewportWidth: number = 0;
 
   static initialize(): void {
     // 必须先创建全局状态，页面的 @StorageLink 才能稳定订阅
@@ -27,16 +31,27 @@ export class BreakpointUtil {
     AppStorage.setOrCreate<Orientation>('orientation', Orientation.PORTRAIT);
     AppStorage.setOrCreate<boolean>('isSplitView', false);
     AppStorage.setOrCreate<boolean>('activeSplitView', false);
+    AppStorage.setOrCreate<number>('detailLayoutWidth', 0);
   }
 
   static dispose(): void {
     BreakpointUtil.lastState = '';
+    BreakpointUtil.viewportWidth = 0;
+  }
+
+  /** 断点提交前计算目标详情栏宽度，实际测量继续负责普通缩放。 */
+  static prepareDetailWidth(split: boolean): void {
+    const width = BreakpointUtil.viewportWidth;
+    if (width <= 0) { return; }
+    const available = width - SIDE_RAIL_WIDTH - 2 * PANE_DIVIDER_WIDTH;
+    AppStorage.set<number>('detailLayoutWidth', split ? available / 2 : width);
   }
 
   static updateViewport(width: number, height: number): void {
     if (width <= 0 || height <= 0) {
       return;
     }
+    BreakpointUtil.viewportWidth = width;
     const breakpoint = width >= LARGE_WIDTH ? Breakpoint.LG :
       width >= MEDIUM_WIDTH ? Breakpoint.MD : Breakpoint.SM;
     // 部分折叠屏的媒体方向与实际布局不一致，以内容区宽高关系为准

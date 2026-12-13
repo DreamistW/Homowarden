@@ -4,10 +4,12 @@ import { AppToast } from '../utils/AppToast';
 import { Logger } from '@nzy/logger';
 import { common, Want } from '@kit.AbilityKit';
 import { AdaptiveIconButton } from './AdaptiveButton';
-import { CIPHER_DETAIL_VIEW_ROW_HEIGHT } from '../utils/Constants';
+import { CipherFormAction } from './CipherFormAction';
+import { CIPHER_DETAIL_VIEW_ROW_HEIGHT, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
 
 @Component
 export struct CipherDetailTextItem {
+  @Consume('cipherDetailStackLabels') stackLabels: boolean;
   // 文本标题
   @Prop label: ResourceStr;
   // 显示文本内容
@@ -22,6 +24,8 @@ export struct CipherDetailTextItem {
   @Prop placeholder: ResourceStr = '••••••••';
   // 是否编辑模式
   @Prop isEditable: boolean = false;
+  // 最后一行的底部留白由所属板块提供。
+  @Prop lastInSection: boolean = false;
   // 权限受限时用提示代替字段值；编辑模式仍绘制禁用输入框。
   @Prop unavailableText: ResourceStr | undefined = undefined;
   // 是否只能输入数字
@@ -31,130 +35,143 @@ export struct CipherDetailTextItem {
   // 内容变化回调
   onValueChange?: (value: string) => void;
 
-  build() {
-    Row() {
-      Text(this.label)
+  /** 窄栏把标签移到字段值上方，给明文和操作按钮保留横向空间。 */
+  @Builder
+  private fieldLabel(stacked: boolean) {
+    Text(this.label)
+      .fontSize(14)
+      .fontColor($r('app.color.cipher_label_foreground'))
+      .width(stacked ? '100%' : 112)
+  }
+
+  @Builder
+  private fieldValue() {
+    if (this.unavailableText !== undefined && this.isEditable) {
+      TextInput({ text: '', placeholder: this.unavailableText })
+        .accessibilityText(this.getAccessibilityLabel())
+        .fontSize(14)
+        .layoutWeight(1)
+        .enabled(false)
+        .opacity(0.6)
+    } else if (this.unavailableText !== undefined) {
+      Text(this.unavailableText)
         .fontSize(14)
         .fontColor($r('app.color.cipher_label_foreground'))
-        .width(112)
-
-      if (this.unavailableText !== undefined && this.isEditable) {
-        TextInput({ text: '', placeholder: this.unavailableText })
-          .accessibilityText(this.getAccessibilityLabel())
-          .fontSize(14)
-          .layoutWeight(1)
-          .margin({ left: 16, right: 16 })
-          .enabled(false)
-          .opacity(0.6)
-      } else if (this.unavailableText !== undefined) {
-        Text(this.unavailableText)
-          .fontSize(14)
-          .fontColor($r('app.color.cipher_label_foreground'))
-          .layoutWeight(1)
-      } else if (this.isEditable) {
-        TextInput({ text: this.content })
-          .accessibilityText(this.getAccessibilityLabel())
-          .fontSize(14)
-          .layoutWeight(1)
-          .margin({ left: 16, right: 16 })
-          .onChange((value: string) => {
-            if (this.onValueChange) {
-              this.onValueChange(value);
-            }
-          })
-          .type((this.showHideButton ? InputType.Password : InputType.Normal) |
-            (this.isNumberOnly ? InputType.Number : InputType.Normal))
-        if (this.isUri) {
-          Column() {
-            AdaptiveIconButton({
-              icon: $r('app.media.icon_cancel'),
-              accessibilityLabel: $r('app.string.accessibility_clear'),
-              barWidth: 40,
-              barHeight: 40,
-              iconWidth: 20,
-              iconHeight: 20,
-              contentPadding: 6,
-              barBottomMargin: 0,
-              onButtonClick: () => {
-                this.doClearUri();
-              }
-            })
-          }
-
-        }
-      } else {
-        Text(this.content ? (this.showContent ? this.content : this.placeholder) : '')
-          .fontSize(14)
-          .layoutWeight(1)
-      }
-
-      if (this.unavailableText === undefined && this.showHideButton && !this.isEditable && this.content) {
-        if (this.showContent) {
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_show'),
-            accessibilityLabel: $r('app.string.accessibility_hide'),
-            barWidth: 40,
-            barHeight: 40,
-            iconWidth: 20,
-            iconHeight: 20,
-            contentPadding: 6,
-            barBottomMargin: 0,
-            onButtonClick: () => {
-              this.showContent = false;
-            }
-          })
-        } else {
-          AdaptiveIconButton({
-            icon: $r('app.media.icon_hide'),
-            accessibilityLabel: $r('app.string.accessibility_show'),
-            barWidth: 40,
-            barHeight: 40,
-            iconWidth: 20,
-            iconHeight: 20,
-            contentPadding: 6,
-            barBottomMargin: 0,
-            onButtonClick: () => {
-              this.showContent = true;
-            }
-          })
-        }
-      }
-
-      if (this.unavailableText === undefined && this.showCopyButton && !this.isEditable && this.content) {
-        AdaptiveIconButton({
-          icon: $r('app.media.icon_copy'),
-          accessibilityLabel: $r('app.string.common_copy'),
-          barWidth: 40,
-          barHeight: 40,
-          iconWidth: 20,
-          iconHeight: 20,
-          contentPadding: 6,
-          barBottomMargin: 0,
-          onButtonClick: () => {
-            this.copyText(this.content);
+        .layoutWeight(1)
+    } else if (this.isEditable) {
+      TextInput({ text: this.content, placeholder: this.isUri ? $r('app.string.cipher_website_example') : '' })
+        .accessibilityText(this.getAccessibilityLabel())
+        .fontSize(14)
+        .layoutWeight(1)
+        .transition(TransitionEffect.opacity(0))
+        .onChange((value: string) => {
+          if (this.onValueChange) {
+            this.onValueChange(value);
           }
         })
+        .type((this.showHideButton ? InputType.Password : InputType.Normal) |
+          (this.isNumberOnly ? InputType.Number : InputType.Normal))
+      if (this.isUri) {
+        CipherFormAction({ label: $r('app.string.accessibility_clear'), icon: $r('app.media.icon_cancel'),
+          iconOnly: true, onAction: () => this.doClearUri() }).margin({ left: 8 })
       }
+    } else {
+      Text(this.content ? (this.showContent ? this.content : this.placeholder) : '')
+        .fontSize(16)
+        .layoutWeight(1)
+        .transition(TransitionEffect.opacity(0))
+    }
 
-      if (this.unavailableText === undefined && this.isUri && !this.isEditable) {
+    if (this.unavailableText === undefined && this.showHideButton && !this.isEditable && this.content) {
+      if (this.showContent) {
         AdaptiveIconButton({
-          icon: $r('app.media.icon_jump'),
-          accessibilityLabel: $r('app.string.accessibility_open_website'),
+          icon: $r('app.media.icon_show'),
+          accessibilityLabel: $r('app.string.accessibility_hide'),
           barWidth: 40,
           barHeight: 40,
           iconWidth: 20,
           iconHeight: 20,
-          contentPadding: 6,
+          contentPadding: 4,
+          verticalContentPadding: this.lastInSection ? 0 : 4,
           barBottomMargin: 0,
+          translucent: true,
           onButtonClick: () => {
-            this.doUriJump();
+            this.showContent = false;
+          }
+        })
+      } else {
+        AdaptiveIconButton({
+          icon: $r('app.media.icon_hide'),
+          accessibilityLabel: $r('app.string.accessibility_show'),
+          barWidth: 40,
+          barHeight: 40,
+          iconWidth: 20,
+          iconHeight: 20,
+          contentPadding: 4,
+          verticalContentPadding: this.lastInSection ? 0 : 4,
+          barBottomMargin: 0,
+          translucent: true,
+          onButtonClick: () => {
+            this.showContent = true;
           }
         })
       }
     }
+
+    if (this.unavailableText === undefined && this.showCopyButton && !this.isEditable && this.content) {
+      AdaptiveIconButton({
+        icon: $r('app.media.icon_copy'),
+        accessibilityLabel: $r('app.string.common_copy'),
+        barWidth: 40,
+        barHeight: 40,
+        iconWidth: 20,
+        iconHeight: 20,
+        contentPadding: 4,
+        verticalContentPadding: this.lastInSection ? 0 : 4,
+        barBottomMargin: 0,
+        translucent: true,
+        onButtonClick: () => {
+          this.copyText(this.content);
+        }
+      })
+    }
+
+    if (this.unavailableText === undefined && this.isUri && !this.isEditable) {
+      AdaptiveIconButton({
+        icon: $r('app.media.icon_jump'),
+        accessibilityLabel: $r('app.string.accessibility_open_website'),
+        barWidth: 40,
+        barHeight: 40,
+        iconWidth: 20,
+        iconHeight: 20,
+        contentPadding: 4,
+        verticalContentPadding: this.lastInSection ? 0 : 4,
+        barBottomMargin: 0,
+        translucent: true,
+        onButtonClick: () => {
+          this.doUriJump();
+        }
+      })
+    }
+  }
+
+  build() {
+    Column({ space: 2 }) {
+      if (!this.isUri && this.stackLabels) {
+        this.fieldLabel(true)
+      }
+      Row() {
+        if (!this.isUri && !this.stackLabels) {
+          this.fieldLabel(false)
+        }
+        this.fieldValue()
+      }
+      .width('100%')
+    }
     .width('100%')
-    .constraintSize({ minHeight: this.isEditable ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
-    .padding({ top: 8, bottom: 8 })
+    .constraintSize({ minHeight: this.isEditable || this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
+    .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING,
+      bottom: this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
   }
 
   private getAccessibilityLabel(): string {
@@ -208,7 +225,9 @@ export struct CipherDetailTextItem {
     }
   }
 
-  private doClearUri() {
+  /** 清空时同步草稿，保存时由页面过滤空网址。 */
+  private doClearUri(): void {
     this.content = '';
+    this.onValueChange?.('');
   }
 }

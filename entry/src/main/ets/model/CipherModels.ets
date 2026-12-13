@@ -375,4 +375,8 @@ export interface CipherDetailParams {
   cipher: Cipher;
   symmetricKey: string;
   initialMode?: CipherDetailMode;
+  // 仅显式打开宽屏详情时播放一次内容入场，跨布局迁移不重播。
+  fadeInOnOpen?: boolean;
+  // 仅创建成功后的首次查看可使用已提交的个人条目作首帧预览。
+  previewCreatedItem?: boolean;
 }

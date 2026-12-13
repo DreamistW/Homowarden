@@ -1,6 +1,7 @@
 import { EntryRouter } from '../../../../EntryRouter';
+import { CipherDetailParams } from '../model/CipherModels';
 
-/** 统一单栏压栈与分栏右侧替换的详情路由语义 */
+/** 单栏和分栏共用详情栈，只有打开和关闭时改变栈顶。 */
 export class DetailRouter {
   private static closeHandler: (() => void) | null = null;
 
@@ -14,34 +15,26 @@ export class DetailRouter {
     }
   }
 
+  /** 清除详情时立即切到占位页，避免退场动画保留旧字段。 */
   static showPlaceholder(stack: NavPathStack): void {
-    const placeholder: NavPathInfo = { name: EntryRouter.DetailPlaceholder };
-    const pathNames = stack.getAllPathName();
-    if (!pathNames || pathNames.length === 0) {
-      stack.pushPath(placeholder);
-      return;
-    }
-    stack.replacePath(placeholder);
+    DetailRouter.openDetail(stack, true, EntryRouter.DetailPlaceholder);
   }
 
-  static openDetail(primaryStack: NavPathStack, detailStack: NavPathStack, isSplit: boolean,
-    name: string, param?: Object): void {
+  /** 单栏使用原生压栈动画，宽屏只替换右栏内容。 */
+  static openDetail(stack: NavPathStack, isSplit: boolean, name: string, param?: Object): void {
     const path: NavPathInfo = { name: name, param: param };
-    if (isSplit) {
-      const pathNames = detailStack.getAllPathName();
-      if (!pathNames || pathNames.length === 0) {
-        detailStack.pushPath(path);
-      } else {
-        detailStack.replacePath(path);
-      }
+    if (!isSplit) {
+      stack.pushPath(path);
       return;
     }
-    primaryStack.pushPath(path);
-  }
-
-  static openHistory(primaryStack: NavPathStack, detailStack: NavPathStack, isSplit: boolean,
-    name: string): void {
-    DetailRouter.openDetail(primaryStack, detailStack, isSplit, name);
+    if (name === EntryRouter.CipherDetailPage && param !== undefined) {
+      (param as CipherDetailParams).fadeInOnOpen = true;
+    }
+    if (stack.size() === 0) {
+      stack.pushPath(path, false);
+    } else {
+      stack.replacePath(path, false);
+    }
   }
 
   static closeDetail(): void {

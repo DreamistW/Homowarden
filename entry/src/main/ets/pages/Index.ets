@@ -238,7 +238,7 @@ struct Index {
       return;
     }
     VaultViewModel.lockSession();
-    this.pathInfos.pushPath({ name: EntryRouter.UnlockPage });
+    this.pathInfos.pushPath({ name: EntryRouter.UnlockPage }, false);
   }
 
   build() {

@@ -1,6 +1,7 @@
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { Cipher, CipherDetailParams } from '../model/CipherModels';
 import { TotpListItem } from '../component/TotpListItem';
+import { SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
 import { TotpListViewModel } from '../viewmodel/TotpListViewModel';
 import { AppText, AppTextKey } from '../localization/AppText';
 import { AppTextResolver } from '../localization/AppTextResolver';
@@ -9,6 +10,7 @@ import { FormDialog } from '../component/FormDialog';
 /** 从密码库共享数据中筛选并展示 TOTP 条目的页签内容 */
 @Component
 export struct TotpListPage {
+  @Prop currentDetailId: string = '';
   @Prop bottomContentInset: number = 0;
   @Prop ciphers: Cipher[] = [];
   @Prop symmetricKey: string = '';
@@ -185,8 +187,10 @@ export struct TotpListPage {
           .id('totp_search')
           .accessibilityText($r('app.string.totp_search_placeholder'))
           .onChange((value: string) => {
-            this.searchText = value;
-            this.applyCurrentFilter();
+            this.getUIContext().animateTo(SEARCH_MOTION, () => {
+              this.searchText = value;
+              this.applyCurrentFilter();
+            });
           })
           .layoutWeight(1)
       }
@@ -197,39 +201,35 @@ export struct TotpListPage {
         Column() {
           Text($r('app.string.common_loading'))
             .fontSize(16)
-            .fontColor('#666666')
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else if (this.displayCiphers.length === 0) {
-        Column() {
-          Image($r('app.media.icon_key'))
-            .width(80)
-            .height(80)
-            .fillColor('#CCCCCC')
-            .margin({ bottom: 16 })
-          Text(this.searchText.trim() ? $r('app.string.totp_search_empty') : $r('app.string.totp_empty'))
-            .fontSize(16)
-            .fontColor('#999999')
-            .textAlign(TextAlign.Center)
+            .fontColor($r('app.color.cipher_label_foreground'))
         }
         .width('100%')
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 8 }) {
+        List({ space: 12 }) {
+          if (this.displayCiphers.length === 0) {
+            ListItem() {
+              Column() {
+                Image($r('app.media.icon_key')).width(80).height(80)
+                  .fillColor($r('app.color.cipher_label_foreground')).margin({ bottom: 16 })
+                Text(this.searchText.trim() ? $r('app.string.totp_search_empty') : $r('app.string.totp_empty'))
+                  .fontSize(16).fontColor($r('app.color.cipher_label_foreground')).textAlign(TextAlign.Center)
+              }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+            }.transition(SEARCH_TRANSITION)
+          }
           ForEach(this.displayCiphers, (cipher: Cipher) => {
             ListItem() {
               TotpListItem({
                 cipher: cipher,
+                selected: this.currentDetailId === cipher.id,
                 currentTime: this.currentTime,
                 onTap: () => {
                   this.navigateToDetail(cipher);
                 }
               })
-            }
-          }, (cipher: Cipher) => cipher.id)
+            }.transition(SEARCH_TRANSITION)
+          }, (cipher: Cipher) => `${cipher.id}:${cipher.revisionDate}`)
         }
         .width('100%')
         .layoutWeight(1)

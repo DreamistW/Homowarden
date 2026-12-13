@@ -4,6 +4,8 @@ import { common, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { Logger } from '@nzy/logger';
 import { AdaptiveIconButton, AdaptiveTextButton } from '../component/AdaptiveButton';
+import { FormSwitchRow } from '../component/FormSwitchRow';
+import { CIPHER_CONTENT_WIDTH, CipherSection } from '../component/CipherForm';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
 import { ConfirmDialog } from '../component/ConfirmDialog';
@@ -33,6 +35,17 @@ const DAY_SECONDS = 24 * HOUR_SECONDS;
 const NEVER_SECONDS = 0;
 /** 保留服务端已有的非预设时间，用户不改动就原样回写。 */
 const KEEP_CUSTOM = -1;
+
+/** Send 的表单与只读状态使用相同的分组边界。 */
+@Styles
+function sendGroup() {
+  .width('100%').padding(16).borderRadius(12).backgroundColor($r('app.color.vault_detail_surface'))
+}
+
+// 仅新内容入场，切换条目或锁定时立即移除旧正文。
+const SEND_ENTER = TransitionEffect.asymmetric(TransitionEffect.opacity(0)
+  .combine(TransitionEffect.translate({ y: 6 })).animation({ duration: 180, curve: Curve.EaseOut }),
+  TransitionEffect.IDENTITY);
 
 /** 复制和系统分享共用一次链接获取流程。 */
 enum SendLinkAction {
@@ -303,7 +316,8 @@ export struct SendDetailPage {
     }
     const generation = ++this.loadGeneration;
     const sessionRevision = this.vaultSessionRevision;
-    this.isLoading = true;
+    // 提交后的同条目重读保留原表单，待最新数据到达再切换到查看态。
+    this.isLoading = !this.isSaving || !this.detail || this.detail.id !== id;
     try {
       const result = await this.viewModel.load(id);
       if (generation !== this.loadGeneration || !this.isMounted ||
@@ -314,6 +328,7 @@ export struct SendDetailPage {
       if (!result || !loaded) {
         // 受保护、未知或已删除的 Send 以页面内的不可用状态呈现，不弹带原始异常的提示
         Logger.info('Failed to load Send detail');
+        this.isEditable = false;
         this.detail = null;
         return;
       }
@@ -620,7 +635,6 @@ export struct SendDetailPage {
         AppErrorDialog.show(this.getUIContext(), this.saveErrorText(failure));
         return;
       }
-      this.isEditable = false;
       this.originalSnapshot = '';
       this.newPassword = '';
       this.removePassword = false;
@@ -881,12 +895,7 @@ export struct SendDetailPage {
     if (!(this.detailParams?.id ?? '')) {
       return $r('app.string.send_create');
     }
-    // 与原型的详情标题一致：优先显示 Send 名称，无数据期间用通用标题
-    const item = this.detail;
-    if (item && !item.unreadable && item.name.length > 0) {
-      return item.name;
-    }
-    // 无数据期间用导航名 Send，不额外加说明文案
+    // 名称在正文首行展示，导航标题保持稳定。
     return $r('app.string.nav_send');
   }
 
@@ -1002,7 +1011,7 @@ export struct SendDetailPage {
   @Builder
   private fieldLabel(label: ResourceStr) {
     Text(label)
-      .fontSize(12)
+      .width('100%').fontSize(14)
       .fontColor($r('app.color.cipher_label_foreground'))
       .margin({ bottom: 6 })
   }
@@ -1011,6 +1020,17 @@ export struct SendDetailPage {
   @Builder
   private buildViewContent(item: SendDetail) {
     Column() {
+      Row({ space: 12 }) {
+        Stack() {
+          Image(item.type === SendType.FILE ? $r('app.media.icon_send_attachment') : $r('app.media.icon_cipher_note'))
+            .width(26).height(26).objectFit(ImageFit.Contain).accessibilityLevel('no')
+        }.width(44).height(44).borderRadius(12).backgroundColor($r('app.color.vault_icon_background'))
+        Column({ space: 4 }) {
+          Text(item.unreadable ? $r('app.string.send_status_unreadable_title') : item.name)
+            .fontSize(22).fontWeight(FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD)
+          Text(this.statusText(item)).fontSize(14).fontColor(this.statusColor(item))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').margin({ bottom: 16 })
       if (!item.unreadable) {
         this.linkActions()
       }
@@ -1021,66 +1041,58 @@ export struct SendDetailPage {
         this.readOnlyField($r('app.string.send_private_notes'), item.notes, false)
       }
 
-      Column() {
-        if (item.type === SendType.FILE && !item.unreadable && item.fileSizeName) {
-          this.metaRow($r('app.string.send_file_size'), item.fileSizeName)
-          Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
-        }
-        if (item.type === SendType.TEXT || item.type === SendType.FILE) {
-          this.metaRow($r('app.string.send_password'), item.hasPassword ?
-            $r('app.string.send_password_set') : $r('app.string.send_password_not_set'))
-          Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
-          this.metaRow($r('app.string.send_hide_email'), item.hideEmail ?
-            $r('app.string.common_yes') : $r('app.string.common_no'))
-          Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
-        }
-        if (item.type === SendType.TEXT) {
-          this.metaRow($r('app.string.send_hide_text'), item.hideText ?
-            $r('app.string.common_yes') : $r('app.string.common_no'))
-          Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
-        }
-        this.metaRow($r('app.string.send_field_expiration'),
-          item.expirationDate ? LocaleUtil.formatDateTime(item.expirationDate) : $r('app.string.send_expiration_never'))
-        Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
-        this.metaRow($r('app.string.send_field_deletion'), LocaleUtil.formatDateTime(item.deletionDate))
-        Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
-        this.metaRow($r('app.string.send_access_count_label'), this.accessText(item))
-        Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
-        Row() {
-          Text($r('app.string.send_status'))
-            .fontSize(14)
-            .fontColor($r('app.color.cipher_label_foreground'))
-            .layoutWeight(1)
-          Text(this.statusText(item))
-            .fontSize(14)
-            .fontColor(this.statusColor(item))
-        }
-        .width('100%')
-        .padding({ top: 14, bottom: 14 })
+      if (item.type === SendType.TEXT || item.type === SendType.FILE) {
+        this.privacySummary(item)
       }
-      .width('100%')
-      .padding({ left: 16, right: 16 })
-      .borderRadius(16)
-      .backgroundColor($r('app.color.send_card_background'))
+      this.accessSummary(item)
 
       if (this.canToggle()) {
         AdaptiveTextButton({
           text: item.disabled ? $r('app.string.send_enable') : $r('app.string.send_disable'),
-          barWidth: 200,
-          barHeight: 44,
-          fontSize: 16,
-          barBottomMargin: 0,
-          translucent: true,
+          barWidth: 200, barHeight: 44, fontSize: 16, barBottomMargin: 0, translucent: true,
           buttonEnabled: this.linkAction === null && !this.isToggling && !this.isSaving && !this.isRemovingSend,
-          onButtonClick: () => {
-            void this.toggleDisabled();
-          }
-        })
-          .margin({ top: 24 })
+          onButtonClick: () => { void this.toggleDisabled(); }
+        }).margin({ top: 16 })
       }
     }
-    .width('100%')
-    .padding(16)
+    .width('100%').constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH }).padding(16)
+    .transition(SEND_ENTER)
+  }
+
+  /** 文件属性和隐私状态，未知类型不展示空白分组。 */
+  @Builder
+  private privacySummary(item: SendDetail) {
+    Column() {
+      if (item.type === SendType.FILE && !item.unreadable && item.fileSizeName) {
+        this.metaRow($r('app.string.send_file_size'), item.fileSizeName)
+        Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+      }
+      this.metaRow($r('app.string.send_password'), item.hasPassword ?
+        $r('app.string.send_password_set') : $r('app.string.send_password_not_set'))
+      Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+      this.metaRow($r('app.string.send_hide_email'), item.hideEmail ? $r('app.string.common_yes') : $r('app.string.common_no'))
+      if (item.type === SendType.TEXT) {
+        Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+        this.metaRow($r('app.string.send_hide_text'), item.hideText ? $r('app.string.common_yes') : $r('app.string.common_no'))
+      }
+    }
+    .width('100%').padding({ left: 16, right: 16 }).borderRadius(12)
+    .backgroundColor($r('app.color.vault_detail_surface')).margin({ bottom: 16 })
+  }
+
+  /** 到期时间、删除时间和访问次数。 */
+  @Builder
+  private accessSummary(item: SendDetail) {
+    Column() {
+      this.metaRow($r('app.string.send_field_expiration'),
+        item.expirationDate ? LocaleUtil.formatDateTime(item.expirationDate) : $r('app.string.send_expiration_never'))
+      Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+      this.metaRow($r('app.string.send_field_deletion'), LocaleUtil.formatDateTime(item.deletionDate))
+      Divider().color($r('app.color.send_divider')).strokeWidth(0.5)
+      this.metaRow($r('app.string.send_access_count_label'), this.accessText(item))
+    }
+    .width('100%').padding({ left: 16, right: 16 }).borderRadius(12)
+    .backgroundColor($r('app.color.vault_detail_surface'))
   }
 
   /** 顶部并排展示链接操作，按钮按详情可用宽度等分。 */
@@ -1091,7 +1103,6 @@ export struct SendDetailPage {
       this.linkActionButton(SendLinkAction.SHARE, $r('app.string.send_share_link'), true)
     }
     .width('100%')
-    .constraintSize({ maxWidth: 440 })
     .margin({ bottom: 16 })
   }
 
@@ -1114,23 +1125,17 @@ export struct SendDetailPage {
   /** 正文和私密备注使用相同的只读字段样式。 */
   @Builder
   private readOnlyField(label: ResourceStr, value: ResourceStr, unavailable: boolean) {
-    Column() {
-      this.fieldLabel(label)
+    CipherSection({ title: label }) {
       Text(value)
-        .fontSize(15)
+        .fontSize(16).wordBreak(WordBreak.BREAK_WORD)
         .fontColor(unavailable ? $r('app.color.send_text_secondary') : $r('app.color.send_text_primary'))
         .width('100%')
-        .padding(16)
-        .borderRadius(16)
-        .backgroundColor($r('app.color.send_field_background'))
     }
-    .width('100%')
-    .margin({ bottom: 16 })
   }
 
   @Builder
   private metaRow(label: ResourceStr, value: ResourceStr) {
-    Row() {
+    Row({ space: 12 }) {
       Text(label)
         .fontSize(14)
         .fontColor($r('app.color.cipher_label_foreground'))
@@ -1138,33 +1143,28 @@ export struct SendDetailPage {
       Text(value)
         .fontSize(14)
         .fontColor($r('app.color.send_text_primary'))
+        .constraintSize({ maxWidth: '60%' })
         .textAlign(TextAlign.End)
     }
     .width('100%')
     .padding({ top: 14, bottom: 14 })
   }
 
-  /** 新建和编辑共用的隐私开关行。 */
-  @Builder
-  private privacySwitch(label: Resource, isOn: boolean, onChange: (value: boolean) => void) {
-    Row({ space: 12 }) {
-      Text(label)
-        .fontSize(14)
-        .fontColor($r('app.color.cipher_label_foreground'))
-        .layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn })
-        .selectedColor($r('app.color.brand_accent_color'))
-        .accessibilityText(label)
-        .enabled(!this.isSaving)
-        .onChange(onChange)
-    }
-    .width('100%')
-    .margin({ bottom: 16 })
-  }
-
   /** 新建/编辑表单，沿用详情页标签加输入框风格。 */
   @Builder
   private buildEditContent() {
+    Column({ space: 16 }) {
+      this.editContentGroup()
+      this.editPrivacyGroup()
+      this.editAccessGroup()
+    }
+    .width('100%').constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH }).padding(16)
+    .enabled(!this.isSaving).transition(SEND_ENTER)
+  }
+
+  /** 类型、正文或文件与私密备注。 */
+  @Builder
+  private editContentGroup() {
     Column() {
       if (this.isNewDraft()) {
         Column() {
@@ -1219,12 +1219,17 @@ export struct SendDetailPage {
           .fontSize(15)
           .constraintSize({ minHeight: 80 })
           .onChange((value: string) => {
-            this.notes = value;
+              this.notes = value;
           })
       }
       .width('100%')
-      .margin({ bottom: 16 })
+    }.sendGroup()
+  }
 
+  /** 密码与可见性设置。 */
+  @Builder
+  private editPrivacyGroup() {
+    Column() {
       Column() {
         this.fieldLabel($r('app.string.send_password'))
         Row({ space: 8 }) {
@@ -1263,15 +1268,22 @@ export struct SendDetailPage {
       .width('100%')
       .margin({ bottom: 16 })
 
-      this.privacySwitch($r('app.string.send_hide_email'), this.hideEmail, (value: boolean) => {
-        this.hideEmail = value;
-      })
+      FormSwitchRow({ label: $r('app.string.send_hide_email'), isOn: this.hideEmail, disabled: this.isSaving,
+        lastInSection: this.sendType !== SendType.TEXT,
+        onChange: (value: boolean) => { this.hideEmail = value; } })
       if (this.sendType === SendType.TEXT) {
-        this.privacySwitch($r('app.string.send_hide_text'), this.hideText, (value: boolean) => {
-          this.hideText = value;
-        })
+        FormSwitchRow({ label: $r('app.string.send_hide_text'), isOn: this.hideText, disabled: this.isSaving,
+          lastInSection: true,
+          onChange: (value: boolean) => { this.hideText = value; } })
       }
 
+    }.sendGroup()
+  }
+
+  /** 统一呈现时限和访问次数。 */
+  @Builder
+  private editAccessGroup() {
+    Column() {
       Column() {
         this.fieldLabel($r('app.string.send_field_expiration'))
         AppDropdown({
@@ -1317,10 +1329,7 @@ export struct SendDetailPage {
           })
       }
       .width('100%')
-      .margin({ bottom: 16 })
-    }
-    .width('100%')
-    .padding(16)
+    }.sendGroup()
   }
 
   /** 文件行显示当前文件名或占位；只有新建 Send 时可以选择文件。 */
@@ -1373,7 +1382,7 @@ export struct SendDetailPage {
               this.buildViewContent(this.detail as SendDetail)
             }
           }
-          .align(Alignment.TopStart)
+          .align(Alignment.Top)
           .width('100%')
           .height('100%')
           .scrollBar(BarState.Auto)
@@ -1383,7 +1392,7 @@ export struct SendDetailPage {
           Scroll() {
             this.buildEditContent()
           }
-          .align(Alignment.TopStart)
+          .align(Alignment.Top)
           .width('100%')
           .height('100%')
           .scrollBar(BarState.Auto)

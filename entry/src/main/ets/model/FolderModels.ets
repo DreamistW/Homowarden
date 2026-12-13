@@ -12,11 +12,18 @@ export interface FolderView {
   unavailable: boolean;
 }
 
+/** 密码库范围筛选的二级分类，独立于语言和资源 ID。 */
+export enum VaultScopeGroup {
+  FOLDERS = 'folders',
+  ORGANIZATIONS = 'organizations',
+  COLLECTIONS = 'collections'
+}
+
 /** 文件夹选择项使用稳定 ID，数量仅供密码库筛选展示。 */
 export interface FolderOption {
   value: string;
   text: ResourceStr;
-  group?: Resource; // 密码库筛选的分组标题
+  group?: VaultScopeGroup;
   count?: number;
   manageable?: boolean;
   editableName?: string;

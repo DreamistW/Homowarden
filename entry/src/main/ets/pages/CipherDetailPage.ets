@@ -6,11 +6,13 @@ import {
   CipherFieldType,
   CipherItemType,
   CIPHER_DETAIL_VIEW_ROW_HEIGHT,
+  CIPHER_DETAIL_VIEW_ROW_PADDING,
   IdentityTitleType,
   NEED_RELOAD_CIPHERS
 } from '../utils/Constants';
 import { CipherDetailViewModel } from '../viewmodel/CipherDetailViewModel';
 import { CipherDetailTextItem } from '../component/CipherDetailTextItem';
+import { CIPHER_CONTENT_WIDTH, CIPHER_FADE_IN, CipherHeading, CipherSection } from '../component/CipherForm';
 import { CipherDetailDropdownItem } from '../component/CipherDetailDropdownItem';
 import { TotpDisplayItem } from '../component/TotpDisplayItem';
 import { TotpEditItem } from '../component/TotpEditItem';
@@ -21,16 +23,28 @@ import { AppToast } from '../utils/AppToast';
 import { Logger } from '@nzy/logger';
 import { DataPreferences } from '@abner/datastore';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
-import { AdaptiveIconButton, AdaptiveTextButton } from '../component/AdaptiveButton';
+import { common } from '@kit.AbilityKit';
+import { AdaptiveIconButton } from '../component/AdaptiveButton';
+import { CipherFormAction } from '../component/CipherFormAction';
+import { FormSwitchRow } from '../component/FormSwitchRow';
 import { VaultChangeNotifier } from '../utils/VaultChangeNotifier';
 import { AppOptionFactory } from '../localization/AppOptionFactory';
 import { CipherDisplayMapping } from '../domain/CipherDisplayMapping';
 import { LocaleUtil } from '../localization/LocaleUtil';
 import { DeviceUtil } from '../utils/DeviceUtil';
 import { DetailRouter } from '../utils/DetailRouter';
+import { RecentCipherStore } from '../utils/RecentCipherStore';
+import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { DetailLeaveGuard, DetailLeaveHandler } from '../utils/DetailLeaveGuard';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { canDeleteCipher, canRestoreCipher, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
+
+// 短暂读取不展示加载指示；只给已载入的内容设置入场动画，退场立即移除。
+const DETAIL_LOADING_INDICATOR_DELAY_MS = 150;
+/** 字段组之间的间距独立于组内字段行距。 */
+const DETAIL_SECTION_GAP = 16;
+// 详情板块使用统一的外层内边距，末行不再重复留白。
+const DETAIL_SECTION_INSET = 16;
 
 @Builder
 export function CipherDetailPageBuilder() {
@@ -44,12 +58,18 @@ export struct CipherDetailPage {
   @StorageLink('vaultAccessRevision') @Watch('handleAccessRevision') accessRevision: number = 0;
   @State cipher: Cipher = {} as Cipher;
   @State isLoading: boolean = true;
+  @State private loadingIndicatorDeferred: boolean = true;
+  @State private fadeLoadedDetail: boolean = false;
+  private loadingIndicatorTimer: number = -1;
   @State isSaving: boolean = false;
   @State isFavoriteSaving: boolean = false;
   @State isFavorite: boolean = false;
   @State showHideField: boolean = false;
   @State isEditable: boolean = false;
   @State isDetailLoaded: boolean = false;
+  @Provide('cipherDetailStackLabels') stackDetailLabels: boolean = true;
+  private detailViewportWidth: number = 0;
+  @StorageProp('detailLayoutWidth') @Watch('prepareFieldLayout') targetDetailWidth: number = 0;
   @State selectedCardBrand: CardBrandType = CardBrandType.NONE;
   @State selectedIdentityTitle: IdentityTitleType = IdentityTitleType.NONE;
   @State editUris: CipherUri[] = [] as CipherUri[];
@@ -62,9 +82,11 @@ export struct CipherDetailPage {
   pathInfos: NavPathStack = new NavPathStack();
   private viewModel: CipherDetailViewModel = new CipherDetailViewModel();
   private initialMode: CipherDetailMode = CipherDetailMode.VIEW;
-  // 跨单双栏迁移会复用路由参数；只将已提交状态写回，避免重建后退回旧归属。
+  // 仅将已提交的状态写回路由参数。
   private detailParams: CipherDetailParams | null = null;
   private detailLoadRevision: number = 0;
+  // 权限复核可能再次读取详情，仅记录本次路由首次成功访问。
+  private visitSession: number = -1;
   // 进入编辑模式时的明文快照，用于判断是否有未保存改动
   private originalCipherSnapshot: string = '';
   private identityTitleGroup: string = 'identityTitleSelector';
@@ -79,21 +101,19 @@ export struct CipherDetailPage {
     }
     if (this.hasUnsavedChanges()) {
       this.showDiscardConfirm(() => {
-        // exitEditMode 会置 isEditable=false 并 loadCipherDetail 还原成修改前内容，
-        // 不能只改 isEditable，否则页面仍显示编辑后的值
-        this.exitEditMode();
+        this.exitEditMode(false);
         onLeave();
       }, onStay);
       return;
     }
-    this.exitEditMode();
+    this.exitEditMode(false);
     onLeave();
   };
 
   aboutToDisappear(): void {
     this.detailLoadRevision++;
+    this.clearLoadingIndicatorDelay();
     DetailLeaveGuard.unregister(this.leaveHandler);
-    // 旋转跨栈迁移会销毁本页，随之关闭未决确认框（等同取消）
     this.confirmController.close();
   }
 
@@ -133,11 +153,28 @@ export struct CipherDetailPage {
     this.identityTitleOptions = AppOptionFactory.identityTitles();
     this.cardBrandOptions = AppOptionFactory.cardBrands();
     this.refreshFormattedDates();
+    this.updateDetailFieldLayout(this.detailViewportWidth);
+  }
+
+  /** 外层切换布局时提前确定标签方向，避免复杂卡片先横排再竖排。 */
+  private prepareFieldLayout(): void {
+    this.updateDetailFieldLayout(this.targetDetailWidth);
+  }
+
+  /** 按详情栏实际宽度和系统字号切换查看态字段布局。 */
+  private updateDetailFieldLayout(width: number): void {
+    if (!Number.isFinite(width) || width <= 0) { return; }
+    this.detailViewportWidth = width;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    const fontScale = context?.config?.fontSizeScale ?? 1;
+    this.stackDetailLabels = width < 420 || fontScale >= 1.3;
   }
 
   /** 同步后重新验证已打开的组织条目；权限不变时保留未保存的编辑。 */
   private async handleAccessRevision(): Promise<void> {
     if (!this.cipher.organizationId) { return; }
+    this.deferLoadingIndicator();
+    this.fadeLoadedDetail = false;
     const loadRevision = ++this.detailLoadRevision;
     const access = JSON.parse(JSON.stringify(this.cipher)) as Cipher;
     const wasLoading = this.isLoading;
@@ -153,9 +190,16 @@ export struct CipherDetailPage {
         await this.loadCipherDetail();
       } else {
         const key = await VaultOrganizationRepository.baseKey(access, this.viewModel.symmetricKey);
-        access.collectionNames = await VaultOrganizationRepository.loadCollectionNames(access, key);
         if (loadRevision !== this.detailLoadRevision) { return; }
+        // 确认权限和组织密钥后恢复正文；归属变化时不得短暂展示旧集合名称。
+        if (JSON.stringify(access.collectionIds) !== JSON.stringify(this.cipher.collectionIds)) {
+          access.collectionNames = [];
+        }
         this.cipher = access;
+        this.finishDetailLoad(loadRevision);
+        const names = await VaultOrganizationRepository.loadCollectionNames(access, key);
+        if (loadRevision !== this.detailLoadRevision) { return; }
+        this.cipher.collectionNames = names;
       }
     } catch (_) {
       if (loadRevision !== this.detailLoadRevision) { return; }
@@ -166,9 +210,9 @@ export struct CipherDetailPage {
       this.editUris = [];
       this.totpSecret = '';
       this.cipher = {} as Cipher;
-      this.pathInfos.pop();
+      DetailRouter.closeDetail();
     } finally {
-      if (loadRevision === this.detailLoadRevision) { this.isLoading = false; }
+      this.finishDetailLoad(loadRevision);
     }
   }
 
@@ -285,13 +329,59 @@ export struct CipherDetailPage {
     }
   }
 
-  /**
-   * 加载密码项详情
-   */
-  private async loadCipherDetail() {
+  /** 首次读库和提交后的权限复核共用延迟，短任务不插入加载页。 */
+  private deferLoadingIndicator(): void {
+    this.clearLoadingIndicatorDelay();
+    this.loadingIndicatorDeferred = true;
+    this.loadingIndicatorTimer = setTimeout(() => this.clearLoadingIndicatorDelay(), DETAIL_LOADING_INDICATOR_DELAY_MS);
+  }
+
+  /** 清理等待中的加载指示，避免上一次读取的定时器影响当前详情。 */
+  private clearLoadingIndicatorDelay(): void {
+    if (this.loadingIndicatorTimer !== -1) {
+      clearTimeout(this.loadingIndicatorTimer);
+      this.loadingIndicatorTimer = -1;
+    }
+    this.loadingIndicatorDeferred = false;
+  }
+
+  /** 只结束当前读取，防止旧请求提前移除加载状态。 */
+  private finishDetailLoad(revision: number): void {
+    if (revision !== this.detailLoadRevision) { return; }
+    this.clearLoadingIndicatorDelay();
+    this.isLoading = false;
+  }
+
+  /** 更新展示字段；创建预览不授予编辑能力。 */
+  private applyDisplayFields(cipher: Cipher): void {
+    this.cipher = cipher;
+    this.isFavorite = cipher.favorite;
+    this.refreshFormattedDates();
+    this.editUris = cipher.login?.uris ?? [];
+    this.selectedCardBrand = cipher.card?.brand ? this.getCardBrandEnum(cipher.card.brand) : CardBrandType.NONE;
+    this.selectedIdentityTitle = cipher.identity?.title ? this.getIdentityTitleEnum(cipher.identity.title) :
+      IdentityTitleType.NONE;
+    this.totpSecret = cipher.login?.totp ?? '';
+  }
+
+  /** 读取完成后才开放依赖完整解密上下文的操作。 */
+  private applyLoadedDetail(cipher: Cipher, reader: CipherDetailViewModel): void {
+    this.viewModel = reader;
+    this.applyDisplayFields(cipher);
+    this.isDetailLoaded = true;
+  }
+
+  /** 读取详情；只对刚打开的宽屏详情，在真实内容就绪后播放淡入。 */
+  private async loadCipherDetail(fadeIn: boolean = false, previewCreatedItem: boolean = false): Promise<void> {
     const loadRevision = ++this.detailLoadRevision;
-    this.isLoading = true;
+    this.fadeLoadedDetail = previewCreatedItem && fadeIn;
+    this.isLoading = !previewCreatedItem;
     this.isDetailLoaded = false;
+    if (previewCreatedItem) {
+      this.applyDisplayFields(this.cipher);
+    } else {
+      this.deferLoadingIndicator();
+    }
     try {
       // cipher 初始值是列表精简模型，详情加载完成后才替换为可编辑的完整明文数据
       // 每次读取独立持有解密状态，避免同步触发的刷新与旧读取争用条目密钥。
@@ -300,27 +390,13 @@ export struct CipherDetailPage {
       const draft = JSON.parse(JSON.stringify(this.cipher)) as Cipher;
       const cipherDetail = await reader.getCipherDetail(draft, true);
       if (cipherDetail && loadRevision === this.detailLoadRevision) {
-        this.viewModel = reader;
-        this.cipher = cipherDetail;
-        this.isFavorite = cipherDetail.favorite;
-        this.refreshFormattedDates();
-        if (this.cipher.type === CipherItemType.LOGIN && this.cipher.login) {
-          this.editUris = this.cipher.login.uris;
+        this.applyLoadedDetail(cipherDetail, reader);
+        if (this.visitSession === VaultViewModel.getSessionRevision() && VaultViewModel.isSessionActive() &&
+          !cipherDetail.deletedDate) {
+          this.visitSession = -1;
+          RecentCipherStore.record(cipherDetail.id);
         }
-        // 初始化下拉菜单的选中值
-        if (this.cipher.card?.brand) {
-          this.selectedCardBrand = this.getCardBrandEnum(this.cipher.card.brand);
-        }
-        if (this.cipher.identity?.title) {
-          this.selectedIdentityTitle = this.getIdentityTitleEnum(this.cipher.identity.title);
-        }
-        // 初始化TOTP密钥
-        if (this.cipher.login?.totp) {
-          this.totpSecret = this.cipher.login.totp;
-        } else {
-          this.totpSecret = '';
-        }
-        this.isDetailLoaded = true;
+        this.fadeLoadedDetail = fadeIn;
         if (this.initialMode === CipherDetailMode.EDIT) {
           this.initialMode = CipherDetailMode.VIEW;
           this.enterEditMode();
@@ -332,7 +408,7 @@ export struct CipherDetailPage {
       this.isEditable = false;
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_load_failed'));
     } finally {
-      if (loadRevision === this.detailLoadRevision) { this.isLoading = false; }
+      this.finishDetailLoad(loadRevision);
     }
   }
 
@@ -342,7 +418,7 @@ export struct CipherDetailPage {
       return;
     }
     this.originalCipherSnapshot = JSON.stringify(this.cipher);
-    this.isEditable = true;
+    this.changeEditMode(true, !this.isLoading);
   }
 
   /** 路由保留独立的已保存快照，后续草稿编辑不能污染布局重建的基线。 */
@@ -354,15 +430,27 @@ export struct CipherDetailPage {
     this.detailParams.initialMode = CipherDetailMode.VIEW;
   }
 
-  // 退出编辑模式并重新加载详情
-  private exitEditMode(): void {
-    this.isEditable = false;
-    // getCipherDetail 基于传入对象原地刷新 login/fields 等嵌套字段，但不会回滚 name/notes
-    // 等标量；先从进入编辑时的快照整体还原 this.cipher，再加载详情，确保完全回到修改前
-    if (this.originalCipherSnapshot) {
-      this.cipher = JSON.parse(this.originalCipherSnapshot) as Cipher;
+  /** 保持 Scroll 和字段组常驻，仅让编辑控件和布局在原位置过渡。 */
+  private changeEditMode(editable: boolean, animated: boolean = true): void {
+    if (!animated) {
+      this.isEditable = editable;
+      return;
     }
-    this.loadCipherDetail();
+    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+      this.isEditable = editable;
+    });
+  }
+
+  /** 放弃草稿时同步还原派生字段；权限刷新仍由独立的校验流程处理。 */
+  private exitEditMode(animated: boolean = true): void {
+    if (!this.isEditable || this.isSaving) { return; }
+    if (this.originalCipherSnapshot) {
+      const original = JSON.parse(this.originalCipherSnapshot) as Cipher;
+      original.collectionNames = this.cipher.collectionNames;
+      this.applyLoadedDetail(original, this.viewModel);
+      this.originalCipherSnapshot = '';
+    }
+    this.changeEditMode(false, animated);
   }
 
   // 取消编辑：若有未保存改动则二次确认，确认后放弃改动退出编辑
@@ -376,7 +464,6 @@ export struct CipherDetailPage {
     }
   }
 
-  // 编辑模式下相对快照判断是否有未保存改动
   /** 删除目录后同步草稿与取消基线的归属，保留其他未保存字段。 */
   private handleFolderDeleted(folderId: string): void {
     if (this.cipher.folderId === folderId) { this.cipher.folderId = null; }
@@ -391,8 +478,11 @@ export struct CipherDetailPage {
     }
   }
 
+  /** 提交和离开共用草稿判断；保存失败后输入行可能与过滤过的地址数组不同。 */
   private hasUnsavedChanges(): boolean {
-    return this.isEditable && JSON.stringify(this.cipher) !== this.originalCipherSnapshot;
+    if (!this.isEditable) { return false; }
+    if (JSON.stringify(this.cipher) !== this.originalCipherSnapshot) { return true; }
+    return !!this.cipher.login && JSON.stringify(this.editUris) !== JSON.stringify(this.cipher.login.uris ?? []);
   }
 
   // 弹出“放弃改动”二次确认；点击确认执行 onConfirm，点击取消执行 onCancel（停留当前界面）
@@ -406,8 +496,14 @@ export struct CipherDetailPage {
   /**
    * 保存密码项
    */
-  private async saveCipher() {
-    if (this.isSaving) {
+  private async saveCipher(): Promise<void> {
+    if (this.isSaving || !this.isEditable || this.isLoading || !this.isDetailLoaded) {
+      return;
+    }
+    // 未修改时只切换控件，避免无效写入引起列表同步、权限复核及详情重建。
+    if (!this.hasUnsavedChanges()) {
+      this.originalCipherSnapshot = '';
+      this.changeEditMode(false);
       return;
     }
     this.isSaving = true;
@@ -424,9 +520,9 @@ export struct CipherDetailPage {
       this.updateDetailRouteSnapshot();
       DataPreferences.getInstance().putSync(NEED_RELOAD_CIPHERS, 1);
       VaultChangeNotifier.setUpdatedCipher(this.cipher);
-      this.isEditable = false;
-      this.originalCipherSnapshot = JSON.stringify(this.cipher);
-      this.refreshFormattedDates();
+      this.applyLoadedDetail(this.cipher, this.viewModel);
+      this.originalCipherSnapshot = '';
+      this.changeEditMode(false);
       AppToast.show(this.getUIContext(), $r('app.string.common_success'));
     } catch (error) {
       Logger.error('Failed to save cipher:', error);
@@ -520,64 +616,62 @@ export struct CipherDetailPage {
     }
   }
 
-  /**
-   * 添加网站输入框
-   */
-  private addUriEdit() {
-    if (this.cipher.login?.uris) {
-      const tempUri: CipherUri = {
-        uri: "",
-        uriChecksum: ""
-      };
-      this.editUris.push(tempUri);
-    }
+  /** 没有初始网址的登录项也可添加首行，编辑与脏状态判断共用同一份草稿。 */
+  private addUriEdit(): void {
+    if (!this.cipher.login) { return; }
+    this.editUris.push({ uri: '', uriChecksum: '' });
+    this.cipher.login.uris = this.editUris;
+  }
+
+  /** 仅把空白备注视为空态；有内容时仍展示原文。 */
+  private hasNotes(): boolean {
+    return !!this.cipher.notes?.trim();
   }
 
   build() {
     NavDestination() {
       Column() {
         if (this.isLoading) {
-          Column() {
-            LoadingProgress()
-              .width(40)
-              .height(40)
-              .color($r('app.color.brand_accent_color'))
-            Text($r('app.string.common_loading'))
-              .fontSize(14)
-              .fontColor(Color.Gray)
-              .margin({ top: 8 })
+          if (!this.loadingIndicatorDeferred) {
+            Column() {
+              LoadingProgress()
+                .width(40)
+                .height(40)
+                .color($r('app.color.brand_accent_color'))
+              Text($r('app.string.common_loading'))
+                .fontSize(14)
+                .fontColor(Color.Gray)
+                .margin({ top: 8 })
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
           }
-          .width('100%')
-          .height('100%')
-          .justifyContent(FlexAlign.Center)
         } else if (this.cipher && this.cipher.id) {
           Scroll() {
             Column() {
+              CipherHeading({ type: this.cipher.type, name: this.cipher.name, editable: this.isEditable,
+                onNameChange: (name: string) => { this.cipher.name = name; } })
               Column() {
-                // 项目名称
-                CipherDetailTextItem({
-                  label: $r('app.string.cipher_item_name'),
-                  content: this.cipher.name,
-                  isEditable: this.isEditable,
-                  showCopyButton: false,
-                  onValueChange: (value: string) => {
-                    this.cipher.name = value;
-                  }
-                })
                 if (!this.isEditable && this.cipher.organizationId && this.isDetailLoaded) {
                   this.buildCollectionField();
                 }
                 CipherFolderField({
                   folderId: this.cipher.folderId || '', symmetricKey: this.viewModel.symmetricKey,
                   editable: this.isEditable, disabled: this.isSaving,
+                  stackedLabel: this.stackDetailLabels,
+                  lastInSection: !this.isEditable,
                   onFolderDeleted: (folderId: string) => { this.handleFolderDeleted(folderId); },
                   onChange: (folderId: string | null) => { this.cipher.folderId = folderId; }
                 })
-              }.padding({ left: 16, right: 16 })
+              }.padding(DETAIL_SECTION_INSET).margin({ bottom: DETAIL_SECTION_GAP })
 
               // 登录信息
               if (this.cipher.type === CipherItemType.LOGIN && this.cipher.login) {
                 this.buildLoginSection();
+                if (this.isEditable || this.editUris.length > 0) {
+                  this.buildWebsiteSection()
+                }
               }
 
               // 卡片信息
@@ -601,12 +695,7 @@ export struct CipherDetailPage {
               }
 
               // 备注
-              Column() {
-                Text($r('app.string.cipher_notes'))
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Medium)
-                  .margin({ bottom: 12 })
-
+              CipherSection({ title: $r('app.string.cipher_notes') }) {
                 if (this.isEditable) {
                   TextArea({ text: this.cipher.notes ?? '' })
                     .accessibilityText($r('app.string.cipher_notes'))
@@ -614,14 +703,14 @@ export struct CipherDetailPage {
                     .onChange((value: string) => {
                       this.cipher.notes = value;
                     })
-                    .margin({ left: 16, right: 16 })
+                    .transition(TransitionEffect.opacity(0))
                 } else {
                   Row() {
-                    Text(this.cipher.notes)
+                    Text(this.hasNotes() ? this.cipher.notes : $r('app.string.cipher_no_notes'))
                       .fontSize(14)
-                      .fontColor($r('app.color.cipher_label_foreground'))
+                      .fontColor(this.hasNotes() ? $r('sys.color.font_primary') : $r('app.color.cipher_label_foreground'))
                       .layoutWeight(1)
-                    if (this.cipher.notes) {
+                    if (this.hasNotes()) {
                       AdaptiveIconButton({
                         icon: $r('app.media.icon_copy'),
                         accessibilityLabel: $r('app.string.common_copy'),
@@ -629,8 +718,10 @@ export struct CipherDetailPage {
                         barHeight: 40,
                         iconWidth: 20,
                         iconHeight: 20,
-                        contentPadding: 6,
-                        barBottomMargin: 0,
+                         contentPadding: 4,
+                         verticalContentPadding: 0,
+                         barBottomMargin: 0,
+                         translucent: true,
                         onButtonClick: () => {
                           void this.copyNotes();
                         }
@@ -641,27 +732,19 @@ export struct CipherDetailPage {
                   .alignItems(VerticalAlign.Top)
                 }
               }
-              .width('100%')
-              .padding(16)
-              .margin({ bottom: 8 })
 
               // 主密码重新提示
               if (this.isEditable) {
-                Row({ space: 8 }) {
-                  Checkbox({ name: 'reprompt', group: 'cipher' })
-                    .accessibilityText($r('app.string.cipher_reprompt'))
-                    .select(this.cipher.reprompt === 1)
-                    .selectedColor($r('app.color.brand_accent_color'))
-                    .onChange((checked: boolean) => {
-                      this.cipher.reprompt = checked ? 1 : 0;
-                    })
-                  Text($r('app.string.cipher_reprompt'))
-                }
+                FormSwitchRow({ label: $r('app.string.cipher_reprompt'), isOn: this.cipher.reprompt === 1,
+                  disabled: this.isSaving,
+                  onChange: (checked: boolean) => { this.cipher.reprompt = checked ? 1 : 0; } })
+                  .padding({ left: 16, right: 16 })
               }
 
               // 元数据
               Column() {
                 Text($r('app.string.cipher_metadata'))
+                  .width('100%')
                   .fontSize(16)
                   .fontWeight(FontWeight.Medium)
                   .margin({ bottom: 12 })
@@ -677,7 +760,7 @@ export struct CipherDetailPage {
                     .layoutWeight(1)
                 }
                 .width('100%')
-                .padding({ top: 8, bottom: 8 })
+                .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING, bottom: CIPHER_DETAIL_VIEW_ROW_PADDING })
 
                 Row() {
                   Text($r('app.string.cipher_modified'))
@@ -690,7 +773,8 @@ export struct CipherDetailPage {
                     .layoutWeight(1)
                 }
                 .width('100%')
-                .padding({ top: 8, bottom: 8 })
+                .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING,
+                  bottom: this.cipher.deletedDate ? CIPHER_DETAIL_VIEW_ROW_PADDING : 0 })
 
                 if (this.cipher.deletedDate) {
                   Row() {
@@ -704,21 +788,27 @@ export struct CipherDetailPage {
                       .layoutWeight(1)
                   }
                   .width('100%')
-                  .padding({ top: 8, bottom: 8 })
+                  .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING })
                 }
               }
               .width('100%')
-              .padding(16)
-              .margin({ bottom: 8 })
+              .padding(DETAIL_SECTION_INSET)
+              .borderRadius(12)
+              .backgroundColor($r('app.color.vault_detail_surface'))
             }
             .width('100%')
-            .padding({ left: 16, right: 16 })
+            .constraintSize({ maxWidth: CIPHER_CONTENT_WIDTH })
+            .padding({ left: 16, right: 16, bottom: 16 })
           }
-          .align(Alignment.TopStart)
+          .align(Alignment.Top)
           .width('100%')
           .height('100%')
+          .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+            this.updateDetailFieldLayout(Number(newSize.width));
+          })
           .edgeEffect(EdgeEffect.Spring)
           .scrollable(ScrollDirection.Vertical)
+          .transition(this.fadeLoadedDetail ? CIPHER_FADE_IN : TransitionEffect.IDENTITY)
         }
       }
       .width('100%')
@@ -733,12 +823,17 @@ export struct CipherDetailPage {
       const param = ctx.pathInfo.param as CipherDetailParams;
       if (param.cipher && param.cipher.id) {
         this.detailParams = param;
-        // 深拷贝：避免编辑 this.cipher 时污染 param.cipher（同一引用会连累列表数据，
-        // 且旋转跨栈迁移重建时新实例会读到被改过的 param，显示修改后内容）
+        this.visitSession = VaultViewModel.getSessionRevision();
+        // 深拷贝，避免编辑草稿污染路由参数和列表数据。
         this.cipher = JSON.parse(JSON.stringify(param.cipher)) as Cipher;
         this.viewModel.symmetricKey = param.symmetricKey;
         this.initialMode = param.initialMode ?? CipherDetailMode.VIEW;
-        void this.loadCipherDetail();
+        const fadeIn = this.isSplitView && param.fadeInOnOpen === true;
+        const preview = param.previewCreatedItem === true && !this.cipher.organizationId &&
+          this.cipher.viewPassword !== false && this.initialMode === CipherDetailMode.VIEW;
+        param.fadeInOnOpen = false;
+        param.previewCreatedItem = false;
+        void this.loadCipherDetail(fadeIn, preview);
       }
       DetailLeaveGuard.register(this.leaveHandler);
     })
@@ -771,16 +866,18 @@ export struct CipherDetailPage {
           Text($r('app.string.cipher_collection_none')).fontSize(14).width('100%')
         }
       }.layoutWeight(1)
-    }.width('100%').constraintSize({ minHeight: CIPHER_DETAIL_VIEW_ROW_HEIGHT }).padding({ top: 8, bottom: 8 })
+    }.width('100%').constraintSize({ minHeight: CIPHER_DETAIL_VIEW_ROW_HEIGHT })
+      .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING, bottom: CIPHER_DETAIL_VIEW_ROW_PADDING })
+  }
+
+  /** 判断查看态下密码之后是否还会显示验证码字段。 */
+  private hasTrailingTotp(): boolean {
+    return !!this.cipher.login?.totp || (this.cipher.viewPassword === false && this.cipher.hasTotp === true);
   }
 
   @Builder
   buildLoginSection() {
-    Column() {
-      Text($r('app.string.cipher_login_info'))
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .margin({ bottom: 12 })
+    CipherSection({ title: $r('app.string.cipher_login_info') }) {
 
       // 用户名
       CipherDetailTextItem({
@@ -801,6 +898,7 @@ export struct CipherDetailPage {
         showContent: this.showHideField,
         showHideButton: true,
         isEditable: this.isEditable,
+        lastInSection: !this.isEditable && !this.hasTrailingTotp(),
         unavailableText: this.cipher.viewPassword === false ? $r('app.string.cipher_password_unavailable') : undefined,
         onValueChange: (value: string) => {
           if (this.cipher.login) {
@@ -809,58 +907,18 @@ export struct CipherDetailPage {
         }
       })
 
-      // 网址
-      if (this.cipher.login?.uris && this.cipher.login.uris.length > 0 && !this.isEditable) {
-        ForEach(this.editUris, (uri: CipherUri, index: number) => {
-          CipherDetailTextItem({
-            label: $r('app.string.cipher_website'),
-            content: uri.uri,
-            isEditable: this.isEditable,
-            isUri: true,
-            onValueChange: (value: string) => {
-              uri.uri = value;
-            }
-          })
-        })
-      }
-
-      if (this.isEditable) {
-        ForEach(this.editUris, (uri: CipherUri) => {
-          CipherDetailTextItem({
-            label: $r('app.string.cipher_website'),
-            content: uri.uri,
-            isEditable: this.isEditable,
-            isUri: true,
-            onValueChange: (value: string) => {
-              uri.uri = value;
-            }
-          })
-        })
-
-        Row() {
-          AdaptiveTextButton({
-            text: $r('app.string.cipher_add_website'),
-            barWidth: 150,
-            barHeight: 50,
-            fontSize: 18,
-            onButtonClick: () => {
-              this.addUriEdit();
-            }
-          })
-        }
-
-      }
-
       // TOTP验证码显示（仅查看模式且有TOTP密钥时）
       if (!this.isEditable && this.cipher.login?.totp) {
         TotpDisplayItem({
-          secret: this.cipher.login.totp
+          secret: this.cipher.login.totp,
+          lastInSection: this.cipher.viewPassword !== false || !this.cipher.hasTotp
         })
       }
 
       // TOTP密钥编辑（编辑模式）
       if (this.cipher.viewPassword === false && (this.isEditable || this.cipher.hasTotp)) {
         CipherDetailTextItem({ label: $r('app.string.totp_title'), content: '', isEditable: this.isEditable,
+          lastInSection: !this.isEditable,
           unavailableText: $r('app.string.cipher_totp_unavailable') })
       } else if (this.isEditable) {
         TotpEditItem({
@@ -873,18 +931,31 @@ export struct CipherDetailPage {
         })
       }
     }
-    .width('100%')
-    .padding(16)
-    .margin({ bottom: 8 })
+  }
+
+  /** 网站按行展示，板块标题替代重复标签，为长网址留出空间。 */
+  @Builder
+  private buildWebsiteSection() {
+    CipherSection({ title: $r('app.string.cipher_website') }) {
+      ForEach(this.editUris, (uri: CipherUri, index: number) => {
+        CipherDetailTextItem({
+          label: $r('app.string.cipher_website'), content: uri.uri, isUri: true,
+          isEditable: this.isEditable, lastInSection: index === this.editUris.length - 1,
+          onValueChange: (value: string) => { uri.uri = value; }
+        })
+      }, (uri: CipherUri, index: number) => this.isEditable ? `edit:${index}` : `view:${index}:${uri.uri}`)
+      if (this.isEditable) {
+        Row() {
+          CipherFormAction({ label: $r('app.string.cipher_add_website'), icon: $r('app.media.icon_add'),
+            disabled: this.isSaving, onAction: () => this.addUriEdit() })
+        }.width('100%').justifyContent(FlexAlign.End).margin({ top: this.editUris.length ? 8 : 0 })
+      }
+    }
   }
 
   @Builder
   buildCardSection() {
-    Column() {
-      Text($r('app.string.cipher_card_info'))
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .margin({ bottom: 12 })
+    CipherSection({ title: $r('app.string.cipher_card_info') }) {
 
       // 持卡人姓名
       CipherDetailTextItem({
@@ -970,6 +1041,7 @@ export struct CipherDetailPage {
         showContent: this.showHideField,
         showHideButton: true,
         isEditable: this.isEditable,
+        lastInSection: !this.isEditable,
         unavailableText: this.cipher.viewPassword === false ? $r('app.string.cipher_code_unavailable') : undefined,
         onValueChange: (value: string) => {
           if (this.cipher.card) {
@@ -978,18 +1050,11 @@ export struct CipherDetailPage {
         }
       })
     }
-    .width('100%')
-    .padding(16)
-    .margin({ bottom: 8 })
   }
 
   @Builder
   buildIdentitySection() {
-    Column() {
-      Text($r('app.string.vault_type_identity'))
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .margin({ bottom: 12 })
+    CipherSection({ title: $r('app.string.vault_type_identity') }) {
 
       // 称呼
       CipherDetailDropdownItem({
@@ -1208,6 +1273,7 @@ export struct CipherDetailPage {
         label: $r('app.string.cipher_country'),
         content: this.cipher.identity?.country ?? '',
         isEditable: this.isEditable,
+        lastInSection: !this.isEditable,
         onValueChange: (value: string) => {
           if (this.cipher.identity) {
             this.cipher.identity.country = value;
@@ -1215,9 +1281,6 @@ export struct CipherDetailPage {
         }
       })
     }
-    .width('100%')
-    .padding(16)
-    .margin({ bottom: 8 })
   }
 
   @Builder
@@ -1226,20 +1289,15 @@ export struct CipherDetailPage {
       Text($r('app.string.vault_type_note'))
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
-        .margin({ bottom: 12 })
     }
     .width('100%')
-    .padding(16)
-    .margin({ bottom: 8 })
+    .padding(DETAIL_SECTION_INSET)
+    .margin({ bottom: DETAIL_SECTION_GAP })
   }
 
   @Builder
   buildCustomFieldsSection() {
-    Column() {
-      Text($r('app.string.cipher_custom_fields'))
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .margin({ bottom: 12 })
+    CipherSection({ title: $r('app.string.cipher_custom_fields') }) {
 
       if (this.isEditable) {
         // 编辑模式：可增删改；每个 row 通过回调就地修改字段并整组重新赋值触发 ForEach 重渲
@@ -1276,13 +1334,9 @@ export struct CipherDetailPage {
           })
             .layoutWeight(1)
 
-          AdaptiveTextButton({
-            text: $r('app.string.cipher_add_field'),
-            barWidth: 120,
-            barHeight: 40,
-            fontSize: 14,
-            barBottomMargin: 0,
-            onButtonClick: () => {
+          CipherFormAction({
+            label: $r('app.string.cipher_add_field'), icon: $r('app.media.icon_add'), disabled: this.isSaving,
+            onAction: () => {
               const newField: CipherField = {
                 name: '',
                 value: this.newFieldEditType === CipherFieldType.BOOL ? 'false' : '',
@@ -1296,20 +1350,18 @@ export struct CipherDetailPage {
         .margin({ top: 8 })
       } else {
         // 查看模式：沿用现有只读 CipherDetailTextItem 渲染
-        ForEach(this.cipher.fields as CipherField[], (field: CipherField) => {
+        ForEach(this.cipher.fields as CipherField[], (field: CipherField, index: number) => {
           CipherDetailTextItem({
             label: field.name,
             content: this.getFieldValue(field),
             showContent: (field.type == CipherFieldType.HIDE) ? this.showHideField : true,
             showHideButton: (field.type == CipherFieldType.HIDE) ? true : false,
+            lastInSection: index === (this.cipher.fields?.length ?? 0) - 1,
             isEditable: false
           })
         }, (field: CipherField) => field.itemId ?? field.name)
       }
     }
-    .width('100%')
-    .padding(16)
-    .margin({ bottom: 8 })
   }
 
   private deleteCipher() {

@@ -4,6 +4,7 @@ import { AppToast } from '../utils/AppToast';
 import { Logger } from '@nzy/logger';
 import { TOTPUtil } from '../utils/TOTPUtil';
 import { AdaptiveIconButton } from './AdaptiveButton';
+import { CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
 
 /**
  * TOTP验证码显示组件
@@ -11,6 +12,9 @@ import { AdaptiveIconButton } from './AdaptiveButton';
  */
 @Component
 export struct TotpDisplayItem {
+  // 作为分组末行时，底部留白由外层容器提供。
+  @Prop lastInSection: boolean = false;
+  @Consume('cipherDetailStackLabels') stackLabels: boolean;
   @Prop secret: string;
   @State currentCode: string = '--- ---';
   @State remainingSeconds: number = 30;
@@ -94,16 +98,37 @@ export struct TotpDisplayItem {
   }
 
   build() {
+    Column({ space: 2 }) {
+      if (this.stackLabels) {
+        this.totpLabel(true)
+      }
+      this.codeRow()
+    }
+    .width('100%')
+    .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING, bottom: this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
+  }
+
+  /** 验证码与倒计时保留在同一行，窄栏只换行标签。 */
+  @Builder
+  private totpLabel(stacked: boolean) {
+    Text($r('app.string.totp_title'))
+      .fontSize(14)
+      .fontColor($r('app.color.cipher_label_foreground'))
+      .width(stacked ? '100%' : 112)
+  }
+
+  @Builder
+  private codeRow() {
     Row() {
       // 标签
-      Text($r('app.string.totp_title'))
-        .fontSize(14)
-        .fontColor($r('app.color.cipher_label_foreground'))
-        .width(112)
+      if (!this.stackLabels) {
+        this.totpLabel(false)
+      }
 
       // 验证码显示
       Text(this.currentCode)
-        .fontSize(14)
+        .fontSize(16)
+        .fontFamily('monospace')
         .layoutWeight(1)
 
       // 状态指示器
@@ -128,14 +153,15 @@ export struct TotpDisplayItem {
         barHeight: 40,
         iconWidth: 20,
         iconHeight: 20,
-        contentPadding: 6,
+        contentPadding: 4,
+        verticalContentPadding: this.lastInSection ? 0 : 4,
         barBottomMargin: 0,
+        translucent: true,
         onButtonClick: () => {
           this.copyCode();
         }
       })
     }
     .width('100%')
-    .padding({ top: 8, bottom: 8 })
   }
 }
