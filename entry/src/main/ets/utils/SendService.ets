@@ -102,8 +102,20 @@ export class SendService {
           SendService.hasPassword(current) !== wasProtected) {
           throw new Error('send_changed');
         }
+        // 按提交前的服务器快照判断续期，避免编辑期间跨过删除时间或误启用普通停用项。
+        const now = Date.now();
+        const deletion = Date.parse(SendService.utcDate(current.deletionDate) ?? '');
+        if (!Number.isFinite(deletion) || deletion <= now) {
+          throw new Error('send_changed');
+        }
+        const renewing = Date.parse(SendService.utcDate(current.expirationDate) ?? '') <= now;
+        if (renewing) {
+          SendService.validateDraft(draft);
+          body.disabled = false;
+        }
         const updated = await api.update(id, body);
-        if (!SendService.matchesPrivacyOptions(updated, body)) {
+        if (!SendService.matchesPrivacyOptions(updated, body) ||
+          (renewing && !SendService.matchesRenewal(updated, body.expirationDate))) {
           throw new Error('send_response_invalid');
         }
         if (removePassword) {
@@ -126,6 +138,14 @@ export class SendService {
     } finally {
       seed.fill(0);
     }
+  }
+
+  /** 兼容服务端按秒截断时间；取消过期限制时应返回空期限。 */
+  private static matchesRenewal(item: SendJson, expiration: string | null): boolean {
+    if (item.disabled === true) { return false; }
+    const saved = SendService.utcDate(item.expirationDate);
+    if (expiration === null) { return saved === null; }
+    return saved !== null && Math.floor(Date.parse(saved) / 1000) === Math.floor(Date.parse(expiration) / 1000);
   }
 
   /** 服务端必须回显已保存的隐私设置，避免把忽略开关的响应当成成功。 */

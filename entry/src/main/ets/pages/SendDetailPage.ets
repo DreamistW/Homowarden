@@ -406,16 +406,16 @@ export struct SendDetailPage {
     return options;
   }
 
-  /** 已过期或已删除的 Send 不可编辑；停用状态本身不影响编辑。 */
+  /** 访问期限可以续期，但不能通过编辑恢复已到删除时间的 Send。 */
   private canEdit(): boolean {
     const item = this.detail;
-    return !!item && item.editable && !item.unreadable && !SendListViewModel.isExpired(item, this.now);
+    return !!item && item.editable && !item.unreadable && Date.parse(item.deletionDate) > this.now;
   }
 
-  /** 受保护或未知 Send 既不能编辑也不能停用/启用。 */
+  /** 过期项必须先在编辑页更新期限，不能直接启用。 */
   private canToggle(): boolean {
     const item = this.detail;
-    return !!item && item.editable && !item.unreadable && !SendListViewModel.isExpired(item, this.now);
+    return !!item && this.canEdit() && !SendListViewModel.isExpired(item, this.now);
   }
 
   private hasUnsavedChanges(): boolean {
