@@ -6,7 +6,7 @@ import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
 import { AppToast } from '../utils/AppToast';
-import { SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
+import { REFRESH_FADE, REFRESH_MOTION, SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
 
 /** “全部”是界面筛选值，不与服务端 Send 类型重叠。 */
 const ALL_SEND_TYPES = -1;
@@ -45,7 +45,7 @@ export struct SendListPage {
   private loadedRevision: number = -1;
   private loadedRefreshRevision: number = -1;
   private isMounted: boolean = false;
-  private manualRefreshPending: boolean = false;
+  @State private manualRefreshPending: boolean = false;
 
   aboutToAppear(): void {
     this.isMounted = true;
@@ -142,7 +142,6 @@ export struct SendListPage {
       this.loadedRefreshRevision = result ? refreshRevision : -1;
       this.now = Date.now();
       if (this.manualRefreshPending) {
-        this.manualRefreshPending = false;
         if (this.isActive) {
           AppToast.show(this.getUIContext(), result ? $r('app.string.send_refresh_success') :
             $r('app.string.send_refresh_failed'));
@@ -153,6 +152,7 @@ export struct SendListPage {
       }
     } finally {
       if (generation === this.loadGeneration) {
+        this.manualRefreshPending = false;
         this.isLoading = false;
         this.isPullRefreshing = false;
         // 请求期间外部修订号又推进时补跑一次，避免新修订被本次结果吞掉
@@ -224,6 +224,7 @@ export struct SendListPage {
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
+    .transition(REFRESH_FADE)
   }
 
   @Builder
@@ -319,8 +320,10 @@ export struct SendListPage {
           optionFontSize: 12,
           accessibilityLabel: $r('app.string.send_filter_type'),
           onChange: (value: number) => {
-            this.selectedType = value;
-            this.applyFilter();
+            this.getUIContext().animateTo(SEARCH_MOTION, () => {
+              this.selectedType = value;
+              this.applyFilter();
+            });
           }
         })
       }.width('36%')
@@ -365,6 +368,10 @@ export struct SendListPage {
     .padding({ left: 16, right: 16 })
     .contentEndOffset(this.bottomContentInset)
     .edgeEffect(EdgeEffect.None)
+    // 手动刷新时保留可读的旧列表；后台同步不打断浏览。
+    .animation(null)
+    .opacity(this.manualRefreshPending && this.visibleItems.length > 0 ? 0.45 : 1)
+    .animation(REFRESH_MOTION)
   }
 
   build() {

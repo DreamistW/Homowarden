@@ -14,7 +14,7 @@ import { FormDialog } from '../component/FormDialog';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { OptionDialog } from '../component/OptionDialog';
 import { FolderPicker } from '../component/FolderPicker';
-import { SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
+import { REFRESH_FADE, REFRESH_MOTION, SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
 import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import { ALL_FOLDERS, FolderOption, VaultScopeGroup } from '../model/FolderModels';
 import { DataPreferences } from '@abner/datastore';
@@ -598,9 +598,7 @@ struct VaultContent {
 
   @Builder
   listContent() {
-    if (this.isLoading) {
-      this.loadingContent()
-    } else {
+    Stack() {
       List({ scroller: this.listScroller }) {
         if (this.showVaultSections()) {
           ListItem() {
@@ -623,7 +621,16 @@ struct VaultContent {
       .padding({ left: 16, right: 16 })
       .contentEndOffset(this.bottomContentInset)
       .edgeEffect(EdgeEffect.None)
+      // 保持列表挂载，刷新时保留滚动位置并阻止操作旧条目。
+      .enabled(!this.isLoading)
+      .animation(null)
+      .opacity(this.isLoading ? 0 : 1).animation(REFRESH_MOTION)
+      if (this.isLoading) {
+        Column() { this.loadingContent() }
+          .width('100%').height('100%').transition(REFRESH_FADE)
+      }
     }
+    .width('100%').height('100%')
   }
 
   build() {
@@ -643,8 +650,10 @@ struct VaultContent {
                   optionFontSize: 12,
                   accessibilityLabel: $r('app.string.vault_title'),
                   onChange: (value: number) => {
-                    this.selectedType = value;
-                    this.applyCurrentFilter();
+                    this.getUIContext().animateTo(SEARCH_MOTION, () => {
+                      this.selectedType = value;
+                      this.applyCurrentFilter();
+                    });
                   }
                 })
               }.width('36%')
@@ -670,9 +679,11 @@ struct VaultContent {
               FolderPicker({ options: this.folderOptions, value: this.selectedFolderId,
                 symmetricKey: this.viewModel.symmetricKey, filterScope: true, sideSheet: this.splitLayout,
                 onChange: (folderId: string) => {
-                  this.selectedFolderId = folderId;
-                  this.onFolderSelected(folderId);
-                  this.applyCurrentFilter();
+                  this.getUIContext().animateTo(SEARCH_MOTION, () => {
+                    this.selectedFolderId = folderId;
+                    this.onFolderSelected(folderId);
+                    this.applyCurrentFilter();
+                  });
                 }
               })
             }.id('vault_folder_filter').padding({ left: 16, right: 16, bottom: 8 }).width('100%')

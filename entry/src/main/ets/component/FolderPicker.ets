@@ -36,6 +36,8 @@ export struct FolderPicker {
   @State private showPicker: boolean = false;
   @State private searchText: string = '';
   @State private expandedScopeGroup: VaultScopeGroup | null = null;
+  private readonly scopeScroller: ListScroller = new ListScroller();
+  private pendingScopeIndex: number = -1;
   @State private actionName: string = '';
   @State private actionKind: string = '';
   @State private actionOpen: boolean = false;
@@ -203,6 +205,31 @@ export struct FolderPicker {
     return this.getUIContext().getHostContext()?.resourceManager.getStringSync(action.id) ?? '';
   }
 
+  /** 展示和定位共用分类顺序，跳过没有选项的一级菜单。 */
+  private scopeGroups(): VaultScopeGroup[] {
+    return VAULT_SCOPE_GROUPS.filter((group: VaultScopeGroup) =>
+      this.options.some((option: FolderOption) => option.group === group));
+  }
+
+  /** 按当前选中 ID 还原范围，搜索结果和空字符串代表的无文件夹也适用。 */
+  private openPicker(): void {
+    this.searchText = '';
+    this.expandedScopeGroup = null;
+    this.pendingScopeIndex = -1;
+    if (this.filterScope) {
+      const group = this.options.find((option: FolderOption) => option.value === this.value)?.group;
+      if (group !== undefined && this.value !== ALL_FOLDERS) {
+        this.expandedScopeGroup = group;
+        // 只有选中组展开，前面只有“全部”和各组标题。
+        const allRows = this.options.filter((option: FolderOption) => option.value === ALL_FOLDERS).length;
+        const offset = this.options.filter((option: FolderOption) => option.group === group)
+          .findIndex((option: FolderOption) => option.value === this.value);
+        this.pendingScopeIndex = allRows + this.scopeGroups().indexOf(group) + 1 + offset;
+      }
+    }
+    this.showPicker = true;
+  }
+
   /** 分类在原地展开，选择具体条目前不改变当前筛选。 */
   @Builder
   private scopeOverview() {
@@ -211,24 +238,21 @@ export struct FolderPicker {
         this.scopeHeader(option.text, null, option.count)
       }
     }, (option: FolderOption) => this.optionKey(option))
-    ForEach(VAULT_SCOPE_GROUPS.filter((group: VaultScopeGroup) =>
-      this.options.some((option: FolderOption) => option.group === group)), (group: VaultScopeGroup) => {
+    ForEach(this.scopeGroups(), (group: VaultScopeGroup) => {
       ListItem() {
-        Column() {
-          this.scopeHeader(this.groupTitle(group), group)
-          if (this.expandedScopeGroup === group) {
-            Column({ space: 8 }) {
-              ForEach(this.options.filter((option: FolderOption) => option.group === group), (option: FolderOption) => {
-                Column() {
-                  this.optionContent(option)
-                }.width('100%').padding({ left: 12, right: 12 })
-              }, (option: FolderOption) => this.optionKey(option))
-              if (group === VaultScopeGroup.FOLDERS) {
-                this.createFolderRow()
-              }
-            }.width('100%').padding({ top: 8 }).transition(GROUP_TRANSITION)
-          }
-        }.width('100%').clip(true)
+        this.scopeHeader(this.groupTitle(group), group)
+      }
+      if (this.expandedScopeGroup === group) {
+        ForEach(this.options.filter((option: FolderOption) => option.group === group), (option: FolderOption) => {
+          ListItem() {
+            Column() {
+              this.optionContent(option)
+            }.width('100%').padding({ left: 12, right: 12 })
+          }.transition(GROUP_TRANSITION)
+        }, (option: FolderOption) => this.optionKey(option))
+        if (group === VaultScopeGroup.FOLDERS) {
+          ListItem() { this.createFolderRow() }.transition(GROUP_TRANSITION)
+        }
       }
     }, (group: VaultScopeGroup) => group)
   }
@@ -304,7 +328,7 @@ export struct FolderPicker {
         placeholder: this.filterScope ? $r('app.string.vault_scope_search') : $r('app.string.folder_search') })
         .id('folder_picker_search')
         .onChange((value: string) => { this.searchText = value; })
-      List({ space: this.filterScope && !this.isScopeOverview() ? 2 : 8 }) {
+      List({ scroller: this.scopeScroller, space: this.filterScope && !this.isScopeOverview() ? 2 : 8 }) {
         if (this.isScopeOverview()) {
           this.scopeOverview()
         } else {
@@ -324,6 +348,13 @@ export struct FolderPicker {
           }, (row: PickerRow): string => `${this.optionKey(row.option)}:${row.heading?.id ?? ''}:${row.separator}`)
         }
       }.layoutWeight(1).width('100%')
+        .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+          // 首次获得实际视口后按行居中，后续手动滚动和窗口缩放不再抢位置。
+          if (this.pendingScopeIndex < 0 || Number(size.height) <= 0 || !this.isScopeOverview()) { return; }
+          const index = this.pendingScopeIndex;
+          this.pendingScopeIndex = -1;
+          this.scopeScroller.scrollToIndex(index, false, ScrollAlign.CENTER);
+        })
     }.width('100%').height('100%').padding(24)
   }
 
@@ -394,7 +425,7 @@ export struct FolderPicker {
     .hoverEffect(HoverEffect.None)
     .accessibilityText(this.filterScope ? $r('app.string.vault_scope_title') : $r('app.string.folder_title'))
     .enabled(!this.disabled)
-    .onClick(() => { this.searchText = ''; this.expandedScopeGroup = null; this.showPicker = true; })
+    .onClick(() => { this.openPicker(); })
     .bindSheet($$this.showPicker, this.pickerContent,
       // 跟手弹窗默认允许外部交互；统一使用遮罩承接外部点击并关闭，避免误操作底层项目。
       // 面板自己绘制标题和操作按钮，隐藏系统关闭按钮避免重复。
