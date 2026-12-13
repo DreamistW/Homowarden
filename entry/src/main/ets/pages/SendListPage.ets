@@ -1,3 +1,4 @@
+import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../component/PullRefreshHeader';
 import { SendSummary, SendType } from '../model/SendModels';
 import { SendListStatus, SendListViewModel } from '../viewmodel/SendListViewModel';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
@@ -31,6 +32,7 @@ export struct SendListPage {
   @State isLoading: boolean = false;
   // 下拉状态由 Refresh 组件随手势更新，自动加载不得触发 onRefreshing。
   @State isPullRefreshing: boolean = false;
+  @State private pullPhase: RefreshStatus = RefreshStatus.Inactive;
   @State hasLoadError: boolean = false;
   // 状态判定使用的时间快照，激活时刷新，避免过期条目一直显示有效。
   @State now: number = Date.now();
@@ -366,7 +368,9 @@ export struct SendListPage {
     .width('100%')
     .height('100%')
     .padding({ left: 16, right: 16 })
-    .contentEndOffset(this.bottomContentInset)
+    // 空状态已占满视口，不再附加滚动距离；下拉手势交给外层 Refresh。
+    .contentEndOffset(this.visibleItems.length > 0 ? this.bottomContentInset : 0)
+    .enableScrollInteraction(this.visibleItems.length > 0)
     .edgeEffect(EdgeEffect.None)
     // 手动刷新时保留可读的旧列表；后台同步不打断浏览。
     .animation(null)
@@ -374,13 +378,21 @@ export struct SendListPage {
     .animation(REFRESH_MOTION)
   }
 
+  /** 手势反馈独立于后台加载，避免切换页签触发下拉提示。 */
+  @Builder
+  private refreshContent() {
+    PullRefreshHeader({ phase: this.pullPhase, refreshing: this.isPullRefreshing })
+  }
+
   build() {
     Column() {
       this.filterBar()
       if (this.pullToRefreshEnabled) {
-        Refresh({ refreshing: $$this.isPullRefreshing }) {
+        Refresh({ refreshing: $$this.isPullRefreshing, builder: this.refreshContent() }) {
           this.listContent()
         }
+        .refreshOffset(PULL_REFRESH_OFFSET)
+        .onStateChange((phase: RefreshStatus) => { this.pullPhase = phase; })
         .onRefreshing(() => { this.requestManualRefresh(); })
         .width('100%')
         .layoutWeight(1)

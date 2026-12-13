@@ -234,7 +234,8 @@ export struct TotpListPage {
         .width('100%')
         .layoutWeight(1)
         .padding({ left: 16, right: 16 })
-        .contentEndOffset(this.bottomContentInset)
+        .contentEndOffset(this.displayCiphers.length > 0 ? this.bottomContentInset : 0)
+        .enableScrollInteraction(this.displayCiphers.length > 0)
       }
     }
     .width('100%')

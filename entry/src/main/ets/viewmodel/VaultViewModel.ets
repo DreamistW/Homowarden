@@ -87,10 +87,13 @@ export class VaultViewModel {
   filterOptions: AppDropdownOption[] = [];
   // 对称密钥
   symmetricKey: string = '';
+  // 只随已校验归属的本地快照更新，刷新失败时保留原时间。
+  lastSuccessfulSyncAt: number | null = null;
 
   /** 布局重建复用已验证的列表数据，同步时机由列表页面决定。 */
   restoreLoadedListState(source: VaultViewModel): void {
     this.symmetricKey = source.symmetricKey;
+    this.lastSuccessfulSyncAt = source.lastSuccessfulSyncAt;
     this.allCiphers = source.allCiphers;
     this.folders = source.folders;
     this.organizationOptions = source.organizationOptions;
@@ -659,13 +662,14 @@ export class VaultViewModel {
     }
     const knownOrganizations = new Set<string>(orgRows.map(row => row.id as string));
     this.applyLoadedVault(ciphers.filter(cipher => !cipher.organizationId || knownOrganizations.has(cipher.organizationId)),
-      folders, symmetricKey, organizationOptions);
+      folders, symmetricKey, organizationOptions, run.lastSuccessfulSyncAt);
     Logger.info('Loaded ' + ciphers.length + ' ciphers from database');
   }
 
   /** 将已验证归属的一批数据同时更新到视图。 */
   private applyLoadedVault(ciphers: Cipher[], folders: FolderView[], symmetricKey: string,
-    organizationOptions: FolderOption[] = []): void {
+    organizationOptions: FolderOption[] = [], lastSuccessfulSyncAt: number | null = null): void {
+    this.lastSuccessfulSyncAt = lastSuccessfulSyncAt;
     this.symmetricKey = symmetricKey;
     this.allCiphers = ciphers;
     this.folders = folders;

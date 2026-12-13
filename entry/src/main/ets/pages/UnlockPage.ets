@@ -122,7 +122,6 @@ export struct UnlockPage {
         .alignItems(HorizontalAlign.Center)
       }
       .id('unlock_page_scroll')
-      .backgroundColor($r('app.color.vault_detail_surface'))
       .width('100%')
       .height('100%')
       .scrollable(ScrollDirection.Vertical)
@@ -131,6 +130,10 @@ export struct UnlockPage {
         this.viewportHeight = Number(newArea.height);
       })
     }
+    // 整个目的页铺底，系统栏区域与内容同色，滚动区仍避开系统手势。
+    .hideTitleBar(true)
+    .backgroundColor($r('app.color.vault_detail_surface'))
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .onReady((ctx: NavDestinationContext) => {
       this.pathInfos = ctx.pathStack;
     })

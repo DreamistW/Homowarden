@@ -1,5 +1,8 @@
 {
   "string": [
+    {"name":"common_release_to_refresh","value":"Release to refresh"},
+    {"name":"vault_last_sync","value":"Last sync: %1$s"},
+    {"name":"vault_no_sync","value":"Not synced yet"},
     {"name":"unlock_vault_locked","value":"Vault locked"},
     {"name":"settings_biometrics_auto_unlock_desc","value":"Automatically start authentication when the unlock screen opens. If you cancel, you can still enter your master password."},
     {"name":"share_link_unchanged","value":"Link unchanged and saved to history"},

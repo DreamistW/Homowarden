@@ -6,6 +6,7 @@ import { CredentialStore } from '../utils/CredentialStore';
 import { RecentCipherStore } from '../utils/RecentCipherStore';
 import { EntryRouter } from '../../../../EntryRouter';
 import { AddCipherParams, Cipher, CipherDetailMode, CipherDetailParams, CipherIdentity } from '../model/CipherModels';
+import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../component/PullRefreshHeader';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { common, Want } from '@kit.AbilityKit';
 import { AppToast } from '../utils/AppToast';
@@ -107,6 +108,7 @@ struct VaultContent {
   @State isInitialLoading: boolean = true;
   @State private showInitialLoadingIndicator: boolean = false;
   @State isLoading: boolean = false;
+  @State private pullPhase: RefreshStatus = RefreshStatus.Inactive;
   @State passwordInput: string = '';
   @State passwordError: ResourceStr = '';
   groupId: string = 'filter_menu';
@@ -514,25 +516,8 @@ struct VaultContent {
 
   @Builder
   refreshContent() {
-    Row({ space: 8 }) {
-      LoadingProgress()
-        .width(24)
-        .height(24)
-        .color($r('app.color.brand_accent_color'))
-      if (this.isLoading) {
-        Text($r('app.string.common_refreshing'))
-          .fontSize(14)
-          .fontColor(Color.Gray)
-      } else {
-        Text($r('app.string.common_pull_to_refresh'))
-          .fontSize(14)
-          .fontColor(Color.Gray)
-      }
-    }
-    .width('100%')
-    .height(40)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(VerticalAlign.Center)
+    PullRefreshHeader({ phase: this.pullPhase, refreshing: this.isLoading,
+      syncedAt: this.viewModel.lastSuccessfulSyncAt })
   }
 
   /** 浮层和主列表复用主密码校验、菜单及选中态，操作前收起浮层。 */
@@ -600,7 +585,7 @@ struct VaultContent {
   listContent() {
     Stack() {
       List({ scroller: this.listScroller }) {
-        if (this.showVaultSections()) {
+        if (this.displayCiphers.length > 0 && this.showVaultSections()) {
           ListItem() {
             Text($r('app.string.vault_all_items')).fontSize(16).fontWeight(FontWeight.Medium)
               .width('100%').textAlign(TextAlign.Start).padding({ left: 14, top: 8, bottom: 8 })
@@ -619,13 +604,15 @@ struct VaultContent {
       .width('100%')
       .height('100%')
       .padding({ left: 16, right: 16 })
-      .contentEndOffset(this.bottomContentInset)
+      // 空状态不额外占用标题和底部导航的高度，仍可下拉同步。
+      .contentEndOffset(this.displayCiphers.length > 0 ? this.bottomContentInset : 0)
+      .enableScrollInteraction(this.displayCiphers.length > 0)
       .edgeEffect(EdgeEffect.None)
       // 保持列表挂载，刷新时保留滚动位置并阻止操作旧条目。
       .enabled(!this.isLoading)
       .animation(null)
-      .opacity(this.isLoading ? 0 : 1).animation(REFRESH_MOTION)
-      if (this.isLoading) {
+      .opacity(this.isLoading ? (this.pullToRefreshEnabled ? 0.45 : 0) : 1).animation(REFRESH_MOTION)
+      if (this.isLoading && !this.pullToRefreshEnabled) {
         Column() { this.loadingContent() }
           .width('100%').height('100%').transition(REFRESH_FADE)
       }
@@ -692,6 +679,8 @@ struct VaultContent {
               Refresh({ refreshing: this.isLoading, builder: this.refreshContent() }) {
                 this.listContent()
               }
+              .refreshOffset(PULL_REFRESH_OFFSET)
+              .onStateChange((phase: RefreshStatus) => { this.pullPhase = phase; })
               .onRefreshing(() => {
                 if (!this.isLoading) {
                   void this.loadCiphers(true);
