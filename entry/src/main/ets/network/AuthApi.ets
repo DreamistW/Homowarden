@@ -1,7 +1,5 @@
 import { createHttpClient, toFormUrlEncoded } from './HttpClient';
 import { AxiosResponse } from '@ohos/axios';
-import { Logger } from '@nzy/logger';
-import { BusinessError } from '@kit.BasicServicesKit';
 import { PreloginRequest, PreloginResponse } from '../model/Prelogin';
 import { AccessTokenRequest, AccessTokenResponse } from '../model/AccessToken';
 import { RefreshTokenRequest, RefreshTokenResponse } from '../model/RefreshToken';
@@ -28,9 +26,6 @@ export async function prelogin(request: PreloginRequest): Promise<PreloginRespon
     }
   ).then((response: AxiosResponse<PreloginResponse>) => {
     return response.data;
-  }).catch((error: BusinessError) => {
-    Logger.error("failed to prelogin, error message: " + error.message);
-    return Promise.reject(error);
   })
 }
 
@@ -77,10 +72,6 @@ export async function accessToken(request: AccessTokenRequest): Promise<AccessTo
     .then((response: AxiosResponse<AccessTokenResponse>) => {
       return response.data;
     })
-    .catch((error: BusinessError) => {
-      Logger.error("Failed to get token, error message: " + error.message);
-      return Promise.reject(error);
-    })
 }
 
 /** 刷新只发往调用方已按凭据归属核实的身份端点。 */
@@ -104,10 +95,6 @@ export async function refreshToken(request: RefreshTokenRequest, identityBaseUrl
     .then((response: AxiosResponse<RefreshTokenResponse>) => {
       return response.data;
     })
-    .catch((error: BusinessError) => {
-      Logger.error("Failed to refresh token, error message: " + error.message);
-      return Promise.reject(error);
-    })
 }
 
 export async function sendEmailLogin(request: SendEmailLoginRequest): Promise<boolean> {
@@ -124,9 +111,6 @@ export async function sendEmailLogin(request: SendEmailLoginRequest): Promise<bo
       return true;
     }
     throw new Error(`send_email_login_failed_http_${response.status}`);
-  }).catch((error: BusinessError) => {
-    Logger.error("Failed to send email request, error message: " + error.message);
-    return Promise.reject(error);
   })
 }
 
@@ -149,8 +133,5 @@ export async function resendNewDeviceOtp(request: ResendNewDeviceOtpRequest,
       return true;
     }
     throw new Error(`resend_new_device_otp_failed_http_${response.status}`);
-  }).catch((error: BusinessError) => {
-    Logger.error("Failed to resend new device OTP, error message: " + error.message);
-    return Promise.reject(error);
   })
 }

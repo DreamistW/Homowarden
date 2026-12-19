@@ -14,7 +14,9 @@ export class LoginErrorUtil {
 
   static isInvalidCredentials(data?: LoginErrorResponseData): boolean {
     return LoginErrorUtil.matches(data, 'invalid_username_or_password') ||
-      LoginErrorUtil.matches(data, 'username or password is incorrect. try again');
+      LoginErrorUtil.matches(data, 'username or password is incorrect. try again') ||
+      LoginErrorUtil.matches(data, 'invalid username or password') ||
+      LoginErrorUtil.matches(data, 'username or password is incorrect');
   }
 
   static isInvalidVerificationCode(data?: LoginErrorResponseData): boolean {
