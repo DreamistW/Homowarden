@@ -364,7 +364,7 @@
     },
     {
       "name": "login_error_failed",
-      "value": "登录失败，请检查凭据和服务器连接"
+      "value": "登录失败，请重试"
     },
     {
       "name": "login_error_two_factor_unsupported",
@@ -1451,6 +1451,18 @@
     {"name":"error_connection_refused","value":"无法连接服务器，服务可能未启动或拒绝连接。"},
     {"name":"error_tls","value":"安全连接失败，请检查服务器证书和设备时间。"},
     {"name":"error_connection_interrupted","value":"网络连接中断，请重试。"},
+    {"name":"error_response_incomplete","value":"服务器响应不完整，请检查网络或反向代理后重试。"},
+    {"name":"error_response_empty","value":"服务器未返回响应，请检查网络或反向代理后重试。"},
+    {"name":"error_response_abnormal","value":"服务器返回了异常响应，请检查服务器或反向代理后重试。"},
+    {"name":"error_http2_protocol","value":"HTTP/2 连接发生协议错误，请检查网络或反向代理的 HTTP/2 配置后重试。"},
+    {"name":"error_tls_wrong_version","value":"服务器的 HTTPS/TLS 协议与当前连接不匹配，请检查地址是否使用 HTTPS、端口是否提供 HTTPS，以及代理协议配置是否正确。"},
+    {"name":"error_http_internal","value":"网络请求发生内部错误，请检查网络连接和服务器地址后重试。"},
+    {"name":"error_system_diagnostic","value":"系统诊断信息"},
+    {"name":"error_system_details_unavailable","value":"系统只返回了“Internal error”，没有提供更具体的原因。可查看设备系统日志中的 CURLcode 或 HTTP 协议错误详情。"},
+    {"name":"error_http_cleartext","value":"服务器使用了应用不允许的未加密 HTTP 连接，请改用 HTTPS。"},
+    {"name":"error_http_domain","value":"系统不允许访问此服务器域名，请检查应用配置的服务器域名。"},
+    {"name":"error_http_url","value":"服务器地址或 URL 无效，请检查地址格式和协议。"},
+    {"name":"error_http_redirect","value":"服务器重定向次数过多，请检查服务器地址和重定向配置。"},
     {"name":"share_convert_failed","value":"链接转换失败"},
     {"name":"share_history_save_failed","value":"链接已转换，但保存历史记录失败。"},
     {"name":"totp_import_failed_generic","value":"二维码导入失败"},

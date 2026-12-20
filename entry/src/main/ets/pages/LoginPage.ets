@@ -35,7 +35,9 @@ export struct LoginPage {
   @State pendingEmailLogin: boolean = false;
   @State verificationSubmitting: boolean = false;
   @State feedbackVisible: boolean = false;
+  @State loginFeedbackVisible: boolean = false;
   @State codeSendSucceeded: boolean = false;
+  @State verificationReasonVisible: boolean = false;
   private exitTime: number = 0;
   private isPc: boolean = FormFactorUtil.isPc();
   pathInfos: NavPathStack = new NavPathStack();
@@ -58,6 +60,7 @@ export struct LoginPage {
         this.viewModel.serverType = value as ServerType;
         this.viewModel.clearError();
         this.feedbackVisible = false;
+        this.loginFeedbackVisible = false;
       }
     }),
     autoCancel: true,
@@ -76,6 +79,7 @@ export struct LoginPage {
       cancel: () => {
         this.isNeed2FA = false;
         this.feedbackVisible = false;
+        this.clearVerificationInput();
       },
       confirm: async (): Promise<void> => {
         await this.handleTwoFactorConfirm();
@@ -83,10 +87,12 @@ export struct LoginPage {
     }),
     cancel: () => {
       this.isNeed2FA = false;
+      this.clearVerificationInput();
     },
     onWillDismiss: (action: DismissDialogAction) => {
       if (!this.verificationSubmitting) {
         this.isNeed2FA = false;
+        this.clearVerificationInput();
         action.dismiss();
       }
     },
@@ -103,6 +109,7 @@ export struct LoginPage {
       cancel: () => {
         this.isNeedNewDevice = false;
         this.feedbackVisible = false;
+        this.clearVerificationInput();
       },
       confirm: async (): Promise<void> => {
         await this.handleNewDeviceConfirm();
@@ -110,10 +117,12 @@ export struct LoginPage {
     }),
     cancel: () => {
       this.isNeedNewDevice = false;
+      this.clearVerificationInput();
     },
     onWillDismiss: (action: DismissDialogAction) => {
       if (!this.verificationSubmitting) {
         this.isNeedNewDevice = false;
+        this.clearVerificationInput();
         action.dismiss();
       }
     },
@@ -157,6 +166,8 @@ export struct LoginPage {
                 this.viewModel.setTwoFactorProvider(provider);
                 this.twoFactorInputError = false;
                 this.feedbackVisible = false;
+                this.codeSendSucceeded = false;
+                this.twoFactorInputHint = '';
                 this.updateUI();
               })
           })
@@ -286,9 +297,12 @@ export struct LoginPage {
               .accessibilityText($r('app.string.login_email'))
               .type(InputType.Email)
               .onChange((value: string) => {
+                if (value !== this.viewModel.email) {
+                  this.loginFeedbackVisible = false;
+                  this.viewModel.clearError();
+                  this.feedbackVisible = false;
+                }
                 this.viewModel.email = value;
-                this.viewModel.clearError();
-                this.feedbackVisible = false;
               })
               .margin(12)
 
@@ -300,9 +314,12 @@ export struct LoginPage {
               .accessibilityText($r('app.string.login_password'))
               .type(InputType.Password)
               .onChange((value: string) => {
+                if (value !== this.viewModel.password) {
+                  this.loginFeedbackVisible = false;
+                  this.viewModel.clearError();
+                  this.feedbackVisible = false;
+                }
                 this.viewModel.password = value;
-                this.viewModel.clearError();
-                this.feedbackVisible = false;
               })
               .onSubmit(async () => {
                 await this.handleLogin();
@@ -350,9 +367,12 @@ export struct LoginPage {
                   .accessibilityText($r('app.string.login_select_server'))
                   .type(InputType.URL)
                   .onChange((value: string) => {
+                    if (value !== this.viewModel.serverAddress) {
+                      this.loginFeedbackVisible = false;
+                      this.viewModel.clearError();
+                      this.feedbackVisible = false;
+                    }
                     this.viewModel.serverAddress = value;
-                    this.viewModel.clearError();
-                    this.feedbackVisible = false;
                   })
                   .layoutWeight(1)
               }
@@ -373,6 +393,20 @@ export struct LoginPage {
                   this.handleLogin();
                 }
               })
+            }
+
+            // 登录流程失败时在主页面提供日志反馈入口，方便尚未登录的用户求助。
+            if ((this.feedbackVisible || this.loginFeedbackVisible) && !this.isNeed2FA && !this.isNeedNewDevice) {
+              // 验证弹窗因当前账号不支持的验证方式关闭时，在页面保留具体原因。
+              if (this.verificationReasonVisible) {
+                Text(this.getErrorText(AppTextKey.LOGIN_FAILED))
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+                  .fontColor(Color.Red)
+                  .fontSize(14)
+                  .margin(8)
+              }
+              this.feedbackEntry()
             }
 
             // 显示成功信息
@@ -419,6 +453,7 @@ export struct LoginPage {
   @Builder
   private feedbackEntry() {
     Button($r('app.string.login_feedback'))
+      .id('login_feedback_button')
       .buttonStyle(ButtonStyleMode.TEXTUAL)
       .fontColor($r('app.color.brand_accent_color'))
       .onClick(() => {
@@ -431,17 +466,27 @@ export struct LoginPage {
     if (this.isLoading) {
       return;
     }
-    if (this.viewModel.email.trim().length === 0 || this.viewModel.password.trim().length === 0) {
-      AppErrorDialog.show(this.getUIContext(), $r('app.string.error_validation'));
+    this.feedbackVisible = false;
+    this.loginFeedbackVisible = false;
+    this.verificationReasonVisible = false;
+    this.viewModel.twoFactorToken = '';
+    this.codeSendSucceeded = false;
+    this.twoFactorInputError = false;
+    this.twoFactorInputHint = '';
+    if (this.viewModel.email.trim().length === 0) {
+      AppErrorDialog.show(this.getUIContext(), $r('app.string.login_error_email_required'), false);
+      return;
+    }
+    if (this.viewModel.password.trim().length === 0) {
+      AppErrorDialog.show(this.getUIContext(), $r('app.string.login_error_password_required'), false);
       return;
     }
     if (this.viewModel.serverType === ServerType.SELF_HOSTED &&
       this.viewModel.serverAddress.trim().length === 0) {
-      AppErrorDialog.show(this.getUIContext(), $r('app.string.error_validation'));
+      AppErrorDialog.show(this.getUIContext(), $r('app.string.login_error_server_required'), false);
       return;
     }
     this.twoFactorInputError = false;
-    this.feedbackVisible = false;
     this.viewModel.clearError();
     this.isLoading = true;
     try {
@@ -460,13 +505,19 @@ export struct LoginPage {
         // 登录成功，跳转到密码库页面
         await this.navigateToVault();
       }
-      if (this.viewModel.errorMessage && !this.isNeed2FA && !this.isNeedNewDevice) {
-        AppErrorDialog.show(this.getUIContext(), this.getErrorText(AppTextKey.LOGIN_FAILED));
+      if (!loginSuccess && !this.isNeed2FA && !this.isNeedNewDevice) {
+        this.loginFeedbackVisible = true;
+        const errorMessage = this.getErrorText(AppTextKey.LOGIN_FAILED);
+        AppErrorDialog.show(this.getUIContext(), errorMessage, false);
       }
       this.updateUI();
       this.getUIContext().getFocusController().clearFocus();
     } catch (error) {
-      AppErrorDialog.showError(this.getUIContext(), error as Error, $r('app.string.login_error_failed'));
+      // 登录流程抛出异常时同样保留日志反馈入口。
+      this.loginFeedbackVisible = true;
+      const message = ErrorMessageUtil.getLoginDisplayMessage(this.getUIContext(), error as Error,
+        $r('app.string.login_error_failed'));
+      AppErrorDialog.show(this.getUIContext(), message, false);
     } finally {
       this.isLoading = false;
     }
@@ -548,6 +599,7 @@ export struct LoginPage {
     this.updateUI();
     if (this.viewModel.needTwoFactor) {
       if (!this.prepareTwoFactorDialog()) {
+        this.verificationReasonVisible = true;
         this.twoFactorDialogController.close();
         this.newDeviceDialogController.close();
         this.isNeed2FA = false;
@@ -581,6 +633,14 @@ export struct LoginPage {
     return true;
   }
 
+  private clearVerificationInput(): void {
+    this.viewModel.twoFactorToken = '';
+    this.twoFactorInputError = false;
+    this.twoFactorInputHint = '';
+    this.feedbackVisible = false;
+    this.codeSendSucceeded = false;
+  }
+
   // 跳转到密码库页面
   private async navigateToVault(): Promise<void> {
     await WindowPrivacyUtil.applyForCurrentState();
@@ -589,7 +649,7 @@ export struct LoginPage {
   }
 
   private getErrorText(fallback: AppTextKey): ResourceStr {
-    return ErrorMessageUtil.getDisplayMessage(this.getUIContext(), this.viewModel.lastError,
+    return ErrorMessageUtil.getLoginDisplayMessage(this.getUIContext(), this.viewModel.lastError,
       AppTextResolver.resource(this.viewModel.errorMessage ?? new AppText(fallback)));
   }
 

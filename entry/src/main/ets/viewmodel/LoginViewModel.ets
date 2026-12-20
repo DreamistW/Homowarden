@@ -34,6 +34,7 @@ import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { AppText, AppTextKey } from '../localization/AppText';
 import { LoginErrorResponseData, LoginRequestError, LoginOperationError } from '../model/LoginError';
 import { LoginErrorUtil } from '../utils/LoginErrorUtil';
+import { LogSanitizer } from '../utils/LogSanitizer';
 import { DECRYPTION_UNSUPPORTED, LoginDecryptionMaterial, LoginResponseUtil,
   PASSWORD_RESET_REQUIRED } from '../utils/LoginResponseUtil';
 
@@ -97,8 +98,8 @@ export class LoginViewModel {
         this.deviceInfoInitialized = true;
         Logger.info(`Device info initialized: type=${this.deviceType}`);
       } catch (error) {
-      this.lastError = error as Object;
-        Logger.error(`Failed to initialize device info: ${error}`);
+        this.lastError = error as Object;
+        this.logLocalFailure('Failed to initialize device info', error as Object);
         // 未可靠持久化设备身份时停止登录，不能退回临时 UUID。
         throw new LoginOperationError('Device identifier persistence failed', error as Object);
       }
@@ -146,7 +147,7 @@ export class LoginViewModel {
       return true;
     } catch (error) {
       this.lastError = error as Object;
-      Logger.error(`Prelogin failed: ${error}`);
+      this.logAuthenticationFailure('prelogin', error as Object);
       this.errorMessage = new AppText((error as Error).message?.includes('KDF') ||
         (error as Error).message?.includes('Argon2') ? AppTextKey.KDF_UNSUPPORTED :
         LoginErrorUtil.classify(error as LoginRequestError));
@@ -165,7 +166,7 @@ export class LoginViewModel {
       return true;
     } catch (error) {
       this.lastError = error as Object;
-      Logger.error(`Master key derivation failed: ${error}`);
+      this.logLocalFailure('Master key derivation failed', error as Object);
       this.errorMessage = new AppText((error as Error).message === 'argon2_resources_unavailable' ?
         AppTextKey.KDF_RESOURCES_UNAVAILABLE : AppTextKey.MASTER_KEY_FAILED);
       return false;
@@ -192,7 +193,7 @@ export class LoginViewModel {
       return true;
     } catch (error) {
       this.lastError = error as Object;
-      Logger.error(`Master key hash failed: ${error}`);
+      this.logLocalFailure('Master key hash failed', error as Object);
       this.errorMessage = new AppText(AppTextKey.MASTER_KEY_FAILED);
       return false;
     }
@@ -231,10 +232,10 @@ export class LoginViewModel {
 
       if (this.isNewDeviceVerificationRequired(errorData)) {
         this.needNewDevice = true;
+        this.twoFactorToken = '';
         return false;
       }
-      const errorMessage = this.extractLoginErrorMessage(loginError);
-      Logger.error(`Login failed: ${errorMessage}`);
+      this.logAuthenticationFailure('token request', error as Object);
       this.handleContinuationFailure(loginError);
       return false;
     }
@@ -264,8 +265,7 @@ export class LoginViewModel {
     } catch (error) {
       this.lastError = error as Object;
       const loginError = error as LoginRequestError;
-      const errorMessage = this.extractLoginErrorMessage(loginError);
-      Logger.error(`Login with 2FA failed: ${errorMessage}`);
+      this.logAuthenticationFailure('two-factor token request', error as Object);
       this.handleContinuationFailure(loginError);
       return false;
     }
@@ -293,8 +293,7 @@ export class LoginViewModel {
     } catch (error) {
       this.lastError = error as Object;
       const loginError = error as LoginRequestError;
-      const errorMessage = this.extractLoginErrorMessage(loginError);
-      Logger.error(`Login with new device failed: ${errorMessage}`);
+      this.logAuthenticationFailure('new-device token request', error as Object);
       this.handleContinuationFailure(loginError);
       return false;
     }
@@ -402,6 +401,10 @@ export class LoginViewModel {
     this.errorMessage = undefined;
     this.lastError = null;
     this.successMessage = undefined;
+    // 新的普通登录从空验证码状态开始，避免复用已取消的验证输入。
+    this.twoFactorToken = '';
+    this.needTwoFactor = false;
+    this.needNewDevice = false;
 
     // 验证输入
     if (!this.validateInput()) {
@@ -446,7 +449,7 @@ export class LoginViewModel {
       return false;
     } catch (error) {
       this.lastError = error as Object;
-      Logger.error(`Login process failed: ${error}`);
+      this.logAuthenticationFailure('login process', error as Object);
       this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
       return false;
     }
@@ -471,8 +474,7 @@ export class LoginViewModel {
       return await this.saveLoginInfo();
     } catch (error) {
       this.lastError = error as Object;
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Login continuation failed: ${errorMessage}`);
+      this.logAuthenticationFailure('login continuation', error as Object);
       this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
       return false;
     }
@@ -495,7 +497,7 @@ export class LoginViewModel {
       } catch (storageError) {
         this.lastError = storageError as Object;
         this.errorMessage = new AppText(AppTextKey.STORAGE_ERROR);
-        Logger.error(`Failed to persist login credentials: ${ErrorMessageUtil.getMessage(storageError as Object)}`);
+        this.logLocalFailure('Failed to persist login credentials', storageError as Object);
         return false;
       }
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
@@ -505,7 +507,7 @@ export class LoginViewModel {
     } catch (error) {
       this.lastError = error as Object;
       const message = (error as Error).message;
-      Logger.error(`Login credential initialization failed: ${message}`);
+      this.logLocalFailure('Login credential initialization failed', error as Object);
       if (message === PASSWORD_RESET_REQUIRED) {
         this.errorMessage = new AppText(AppTextKey.PASSWORD_RESET_REQUIRED);
       } else if (message === 'argon2_resources_unavailable') {
@@ -541,22 +543,53 @@ export class LoginViewModel {
     this.twoFactorProviderData = null;
     this.twoFactorProvidersData = null;
   }
-  private extractLoginErrorMessage(error: LoginRequestError): string {
-    const errorData = error.response?.data;
-    if (LoginErrorUtil.isInvalidCredentials(errorData)) {
-      return 'invalid_credentials';
-    }
+  /** 登录网络阶段只记录稳定分类和错误码，原始异常保留在 lastError 供界面诊断。 */
+  private logAuthenticationFailure(stage: string, error: Object): void {
+    const loginError = error as LoginRequestError;
+    const diagnostic = ErrorMessageUtil.getDiagnosticCodes(error);
+    const rawCode = loginError.code;
+    const axiosCode = rawCode !== undefined && /^[A-Za-z0-9_-]{1,40}$/.test(String(rawCode)) ?
+      String(rawCode) : 'unknown';
+    const category = LoginErrorUtil.classify(loginError);
+    this.logSanitizedError(`[Login] ${stage} failed: category=${category}, axiosCode=${axiosCode}, ` +
+      `platformCode=${diagnostic.numericCode ?? 'unknown'}, httpStatus=${diagnostic.httpStatus ?? 'unknown'}`);
+  }
 
-    const serverMessage = this.getErrorModelMessage(errorData) || errorData?.message || errorData?.error_description;
-    if (serverMessage && serverMessage.length > 0) {
-      return serverMessage;
+  /** 本地异常只记录脱敏后的有限文本和稳定错误码，不记录异常对象或堆栈。 */
+  private logLocalFailure(stage: string, error: Object): void {
+    let message = '';
+    let code = 'unknown';
+    try {
+      message = ErrorMessageUtil.getMessage(error);
+    } catch (_) {
+      message = '';
     }
-
-    if (error.message && error.message.length > 0) {
-      return error.message;
+    try {
+      const rawCode = (error as LoginRequestError).code;
+      if (rawCode !== undefined && /^[A-Za-z0-9_-]{1,40}$/.test(String(rawCode))) {
+        code = String(rawCode);
+      }
+    } catch (_) {
+      code = 'unknown';
     }
+    // JSON 消息可能包含尚未解析的凭据，不把它作为诊断文本写入日志。
+    const safeMessage = /^\s*[\[{]/.test(message) ? '[message omitted]' : message;
+    this.logSanitizedError(`${stage}: code=${code}, message=${safeMessage}`);
+  }
 
-    return 'login_failed';
+  /** 清除终端控制字符、脱敏并限制诊断长度；任何脱敏器异常都退回固定文本。 */
+  private logSanitizedError(message: string): void {
+    let safeMessage = message.replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
+    try {
+      // 先脱敏再截断，避免跨过长度边界的邮箱或凭据只留下可识别的前半段。
+      safeMessage = LogSanitizer.sanitize(safeMessage);
+      if (safeMessage.length > 240) {
+        safeMessage = safeMessage.substring(0, 240);
+      }
+      Logger.error(safeMessage);
+    } catch (_) {
+      Logger.error('[Login] diagnostic unavailable');
+    }
   }
 
   private handleContinuationFailure(error: LoginRequestError): void {
@@ -581,10 +614,6 @@ export class LoginViewModel {
 
   private getContinuationError(error: LoginRequestError): AppText {
     return new AppText(LoginErrorUtil.classify(error));
-  }
-
-  private getErrorModelMessage(errorData?: LoginErrorResponseData): string {
-    return LoginErrorUtil.getModelMessage(errorData);
   }
 
   // 清除错误信息
@@ -678,7 +707,7 @@ export class LoginViewModel {
       DataPreferences.getInstance().putSync(SERVER_ADDRESS_KEY, this.getNormalizedServerAddress());
     } catch (error) {
       this.lastError = error as Object;
-      Logger.error("failed to save server config, error message: " + error);
+      this.logLocalFailure('Failed to save server config', error as Object);
     }
   }
 
@@ -715,8 +744,7 @@ export class LoginViewModel {
       return await sendEmailLogin(request);
     } catch (error) {
       this.lastError = error as Object;
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Send email login failed: ${errorMessage}`);
+      this.logAuthenticationFailure('send email login', error as Object);
       const key = LoginErrorUtil.classify(error as LoginRequestError);
       this.errorMessage = new AppText(key === AppTextKey.LOGIN_FAILED ? AppTextKey.CODE_SEND_FAILED : key);
       return false;
@@ -733,8 +761,7 @@ export class LoginViewModel {
       return await resendNewDeviceOtp(request, this.deviceIdentifier);
     } catch (error) {
       this.lastError = error as Object;
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Resend new device OTP failed: ${errorMessage}`);
+      this.logAuthenticationFailure('resend new-device code', error as Object);
       const key = LoginErrorUtil.classify(error as LoginRequestError);
       this.errorMessage = new AppText(key === AppTextKey.LOGIN_FAILED ? AppTextKey.CODE_SEND_FAILED : key);
       return false;

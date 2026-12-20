@@ -39,6 +39,8 @@ export function runLoginAuditChecks(): void {
   classify('Legacy account requires migration', AppTextKey.ACCOUNT_MIGRATION_REQUIRED);
   classify('invalid_client_version', AppTextKey.CLIENT_VERSION_UNSUPPORTED);
   classify('', AppTextKey.RATE_LIMITED, 429);
+  classify('Invalid username or password', AppTextKey.INVALID_CREDENTIALS);
+  classify('Username or password is incorrect', AppTextKey.INVALID_CREDENTIALS);
   classify('<html>Cloudflare challenge</html>', AppTextKey.ACCESS_RESTRICTED, 403);
   check(LoginErrorUtil.classify({ message: 'Operation timeout' }) === AppTextKey.TIMEOUT_ERROR, 'timeout');
   check(LoginErrorUtil.classify({ message: 'network unavailable' }) === AppTextKey.NETWORK_ERROR, 'network');

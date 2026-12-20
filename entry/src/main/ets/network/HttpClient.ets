@@ -13,6 +13,7 @@ import { util } from '@kit.ArkTS';
 import { ServerConfig } from '../model/ServerConfig';
 import { LocaleUtil } from '../localization/LocaleUtil';
 import { LogSanitizer } from '../utils/LogSanitizer';
+import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { bundleManager } from '@kit.AbilityKit';
 
 let applicationUserAgent = '';
@@ -77,13 +78,24 @@ export function createHttpClient(baseURL: string, config?: AxiosRequestConfig) {
       const responsePath = (error.config?.url ?? '').split('?')[0];
       const responseData = error.response?.data as Object | string | undefined;
       const diagnosticBody = formatDiagnosticBody(responsePath, responseData);
+      const axiosCode = getSafeAxiosCode(error.code);
+      const platformCode = ErrorMessageUtil.getDiagnosticCodes(error).numericCode;
+      const transportDiagnostic = ErrorMessageUtil.getTransportDiagnostic(error);
+      const safePath = responsePath.replace(/https?:\/\/[^/]+/i, '').replace(/[\r\n]/g, '').slice(0, 256);
       Logger.error(LogSanitizer.sanitize(`[HTTP] Response Error: status=${error.response?.status ?? 0}, ` +
-        `path=${responsePath}, message=${error.message}${diagnosticBody}`));
+        `path: ${safePath}, axiosCode: ${axiosCode}, platformCode: ${platformCode ?? 'unknown'}, ` +
+        `transportDiagnostic: ${transportDiagnostic || 'unavailable'}${diagnosticBody}`));
       return Promise.reject(error);
     }
   );
 
   return instance;
+}
+
+/** 仅记录格式受限的客户端错误码，避免错误对象中的敏感文本进入日志。 */
+function getSafeAxiosCode(code: string | number | undefined): string {
+  const value = String(code ?? '');
+  return /^[A-Za-z0-9_-]{1,40}$/.test(value) ? value : 'unknown';
 }
 
 /** 认证接口使用白名单记录负载，所有内容在进入 Logger 前再次脱敏并限制长度。 */
