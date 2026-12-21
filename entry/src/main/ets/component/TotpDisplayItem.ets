@@ -4,7 +4,7 @@ import { AppToast } from '../utils/AppToast';
 import { Logger } from '@nzy/logger';
 import { TOTPUtil } from '../utils/TOTPUtil';
 import { AdaptiveIconButton } from './AdaptiveButton';
-import { CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
+import { CIPHER_DETAIL_LABEL_GAP, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
 
 /**
  * TOTP验证码显示组件
@@ -15,6 +15,8 @@ export struct TotpDisplayItem {
   // 作为分组末行时，底部留白由外层容器提供。
   @Prop lastInSection: boolean = false;
   @Consume('cipherDetailStackLabels') stackLabels: boolean;
+  // 与页面内其他详情字段共用标签列宽度，保证各字段值起始位置对齐。
+  @Consume('cipherDetailLabelWidth') labelWidth: number;
   @Prop secret: string;
   @State currentCode: string = '--- ---';
   @State remainingSeconds: number = 30;
@@ -114,7 +116,8 @@ export struct TotpDisplayItem {
     Text($r('app.string.totp_title'))
       .fontSize(14)
       .fontColor($r('app.color.cipher_label_foreground'))
-      .width(stacked ? '100%' : 112)
+      .width(stacked ? '100%' : this.labelWidth)
+      .padding({ right: stacked ? 0 : CIPHER_DETAIL_LABEL_GAP })
   }
 
   @Builder

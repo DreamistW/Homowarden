@@ -137,6 +137,14 @@ export const RDB_KEY_UNAVAILABLE = 14800020;
 export const CIPHER_DETAIL_VIEW_ROW_HEIGHT = 48;
 /** 查看态字段行的上下留白；字段组之间另留更大的间距。 */
 export const CIPHER_DETAIL_VIEW_ROW_PADDING = 4;
+/** 中文详情字段的标签列宽度，沿用原有横排布局。 */
+export const CIPHER_DETAIL_LABEL_WIDTH_ZH = 112;
+/** 英文标签更长，加宽标签列以拉开字段名与值的距离并保持值列对齐。 */
+export const CIPHER_DETAIL_LABEL_WIDTH_EN = 168;
+/** 详情字段标签列右侧留白，避免长标签紧贴字段值。 */
+export const CIPHER_DETAIL_LABEL_GAP = 12;
+/** 英文编辑态下详情输入框和下拉菜单的最大宽度，靠右对齐以缩短横向占用。 */
+export const CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN = 280;
 /** 首次打开密码库时，仅在本地读取明显耗时后显示加载指示。 */
 export const VAULT_INITIAL_LOADING_INDICATOR_DELAY_MS = 350;
 

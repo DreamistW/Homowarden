@@ -8,6 +8,11 @@ export class LocaleUtil {
     return language.length > 0 ? language : 'en';
   }
 
+  /** 当前界面语言是否为中文，供按语言调整布局间距的组件复用。 */
+  static isChinese(): boolean {
+    return LocaleUtil.getLanguage().toLowerCase().startsWith('zh');
+  }
+
   static getAcceptLanguage(): string {
     const language: string = LocaleUtil.getLanguage();
     const separator: number = language.indexOf('-');

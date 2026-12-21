@@ -5,11 +5,20 @@ import { Logger } from '@nzy/logger';
 import { common, Want } from '@kit.AbilityKit';
 import { AdaptiveIconButton } from './AdaptiveButton';
 import { CipherFormAction } from './CipherFormAction';
-import { CIPHER_DETAIL_VIEW_ROW_HEIGHT, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
+import {
+  CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN,
+  CIPHER_DETAIL_LABEL_GAP,
+  CIPHER_DETAIL_VIEW_ROW_HEIGHT,
+  CIPHER_DETAIL_VIEW_ROW_PADDING
+} from '../utils/Constants';
 
 @Component
 export struct CipherDetailTextItem {
   @Consume('cipherDetailStackLabels') stackLabels: boolean;
+  // 与页面内其他详情字段共用标签列宽度，保证各字段值起始位置对齐。
+  @Consume('cipherDetailLabelWidth') labelWidth: number;
+  // 英文编辑态缩短输入控件并靠右对齐；中文和窄栏保持铺满。
+  @Consume('cipherDetailCompactEditors') compactEditors: boolean;
   // 文本标题
   @Prop label: ResourceStr;
   // 显示文本内容
@@ -41,7 +50,8 @@ export struct CipherDetailTextItem {
     Text(this.label)
       .fontSize(14)
       .fontColor($r('app.color.cipher_label_foreground'))
-      .width(stacked ? '100%' : 112)
+      .width(stacked ? '100%' : this.labelWidth)
+      .padding({ right: stacked ? 0 : CIPHER_DETAIL_LABEL_GAP })
   }
 
   @Builder
@@ -164,7 +174,20 @@ export struct CipherDetailTextItem {
         if (!this.isUri && !this.stackLabels) {
           this.fieldLabel(false)
         }
-        this.fieldValue()
+        if (this.isEditable && !this.isUri && !this.stackLabels && this.compactEditors) {
+          // 占位容器占满标签右侧区域，内部控件限制最大宽度并靠右显示。
+          Row() {
+            Row() {
+              this.fieldValue()
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN })
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.End)
+        } else {
+          this.fieldValue()
+        }
       }
       .width('100%')
     }

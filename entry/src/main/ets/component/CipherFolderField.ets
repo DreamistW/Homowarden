@@ -3,7 +3,13 @@ import { FolderRepository } from '../utils/FolderRepository';
 import { FolderPicker } from './FolderPicker';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { AppErrorDialog } from '../utils/AppErrorDialog';
-import { CIPHER_DETAIL_VIEW_ROW_HEIGHT, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
+import {
+  CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN,
+  CIPHER_DETAIL_LABEL_GAP,
+  CIPHER_DETAIL_LABEL_WIDTH_ZH,
+  CIPHER_DETAIL_VIEW_ROW_HEIGHT,
+  CIPHER_DETAIL_VIEW_ROW_PADDING
+} from '../utils/Constants';
 
 /** 各类型密码项共用的文件夹字段，异步选项不进入表单修改快照。 */
 @Component
@@ -15,6 +21,10 @@ export struct CipherFolderField {
   @Prop disabled: boolean = false;
   // 新建页使用上下排布；详情编辑页与名称行共用标签宽度和输入区边距。
   @Prop stackedLabel: boolean = false;
+  // 详情页传入当前语言的标签列宽度，使文件夹字段值与其他字段对齐。
+  @Prop labelWidth: number = CIPHER_DETAIL_LABEL_WIDTH_ZH;
+  // 英文详情编辑态下文件夹选择器缩短并靠右对齐。
+  @Prop compactEditor: boolean = false;
   // 查看态末行由详情板块统一提供底部留白。
   @Prop lastInSection: boolean = false;
   @State private options: FolderOption[] = [{ value: '', text: $r('app.string.folder_none') }];
@@ -82,10 +92,24 @@ export struct CipherFolderField {
     } else {
       Row() {
         Text($r('app.string.folder_title')).fontSize(14)
-          .fontColor($r('app.color.cipher_label_foreground')).width(112)
-        Column() {
-          this.folderValue()
-        }.layoutWeight(1)
+          .fontColor($r('app.color.cipher_label_foreground')).width(this.labelWidth)
+          .padding({ right: CIPHER_DETAIL_LABEL_GAP })
+        if (this.editable && this.compactEditor) {
+          // 编辑态占位容器占满标签右侧区域，内部选择器限制宽度并靠右显示。
+          Row() {
+            Row() {
+              this.folderValue()
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN })
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.End)
+        } else {
+          Column() {
+            this.folderValue()
+          }.layoutWeight(1)
+        }
       }.width('100%').constraintSize({ minHeight: this.editable || this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
         .padding({ top: this.editable ? 8 : CIPHER_DETAIL_VIEW_ROW_PADDING,
           bottom: this.editable ? 8 : this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
