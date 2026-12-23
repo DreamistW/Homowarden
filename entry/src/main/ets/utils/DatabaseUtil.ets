@@ -11,6 +11,16 @@ export interface VaultSyncMetadata {
   lastSuccessfulSyncAt: number;
 }
 
+interface CipherDatabaseRows {
+  main: relationalStore.ValuesBucket;
+  keys: relationalStore.ValuesBucket[];
+  logins: relationalStore.ValuesBucket[];
+  cards: relationalStore.ValuesBucket[];
+  identities: relationalStore.ValuesBucket[];
+  notes: relationalStore.ValuesBucket[];
+  fields: relationalStore.ValuesBucket[];
+}
+
 // 关系型数据库操作类
 export class DatabaseUtil {
   private static instance: DatabaseUtil;
@@ -200,6 +210,7 @@ export class DatabaseUtil {
   async clearVaultData(): Promise<void> {
     const tables: string[] = [
       DBTableName.SYNC_METADATA,
+      'vault_sync_checkpoint',
       DBTableName.KEYS,
       DBTableName.LOGINS,
       DBTableName.CARDS,
@@ -253,6 +264,28 @@ export class DatabaseUtil {
       last_successful_sync_at: lastSuccessfulSyncAt
     };
     await this.insertData(DBTableName.SYNC_METADATA, metadata);
+  }
+
+  /** 读取最近一次完整同步后保存的加密检查点。 */
+  async readVaultCheckpoint(): Promise<string | null> {
+    const rows = await this.queryAllData('vault_sync_checkpoint');
+    if (rows.length === 0 || typeof rows[0].payload !== 'string') {
+      return null;
+    }
+    return rows[0].payload;
+  }
+
+  /** 仅在快照事务提交前写入密文检查点，回滚时旧检查点一并保留。 */
+  async writeVaultCheckpoint(payload: string): Promise<void> {
+    if (!DatabaseUtil.transactionActive) {
+      throw new Error('Vault checkpoint requires an active transaction');
+    }
+    if (typeof payload !== 'string' || payload.length === 0) {
+      throw new Error('Invalid vault checkpoint');
+    }
+    await this.deleteAllData('vault_sync_checkpoint');
+    const checkpoint: relationalStore.ValuesBucket = { id: 1, payload: payload };
+    await this.insertData('vault_sync_checkpoint', checkpoint);
   }
 
   async queryAllData(table: string): Promise<relationalStore.ValuesBucket[]> {
@@ -376,6 +409,11 @@ export class DatabaseUtil {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       owner TEXT NOT NULL,
       last_successful_sync_at INTEGER NOT NULL
+    )`);
+    // 检查点只存密文；旧库启动时通过 IF NOT EXISTS 增量创建此表。
+    await DatabaseUtil.getInstance().executeSql(`CREATE TABLE IF NOT EXISTS vault_sync_checkpoint (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      payload TEXT NOT NULL
     )`);
     // 创建密码项主表
     const createCiphersTable = `
@@ -501,6 +539,30 @@ export class DatabaseUtil {
     await DatabaseUtil.getInstance().executeSql(createIdentityTable);
     await DatabaseUtil.getInstance().executeSql(createSecureNoteTable);
     await DatabaseUtil.getInstance().executeSql(createFieldsTable);
+    // 主表按 ID 级联删除时，用子表索引避免每个父项都扫描整张子表；密钥表已由主键索引覆盖。
+    await DatabaseUtil.getInstance().executeSql(`CREATE INDEX IF NOT EXISTS idx_cipher_logins_cipher_id ON ${DBTableName.LOGINS}(cipher_id)`);
+    await DatabaseUtil.getInstance().executeSql(`CREATE INDEX IF NOT EXISTS idx_cipher_cards_cipher_id ON ${DBTableName.CARDS}(cipher_id)`);
+    await DatabaseUtil.getInstance().executeSql(`CREATE INDEX IF NOT EXISTS idx_cipher_identities_cipher_id ON ${DBTableName.IDENTITIES}(cipher_id)`);
+    await DatabaseUtil.getInstance().executeSql(`CREATE INDEX IF NOT EXISTS idx_cipher_secure_notes_cipher_id ON ${DBTableName.NOTES}(cipher_id)`);
+    await DatabaseUtil.getInstance().executeSql(`CREATE INDEX IF NOT EXISTS idx_cipher_fields_cipher_id ON ${DBTableName.FIELDS}(cipher_id)`);
+
+    // 任一密码库数据变化都会在同一事务内清除过期检查点；无检查点时跳过删除。
+    const checkpointInvalidationTables: string[] = [DBTableName.MAIN, DBTableName.KEYS, DBTableName.LOGINS,
+      DBTableName.CARDS, DBTableName.IDENTITIES, DBTableName.NOTES, DBTableName.FIELDS,
+      DBTableName.ORGANIZATIONS, DBTableName.CIPHER_ACCESS, DBTableName.COLLECTIONS,
+      DBTableName.FOLDERS, DBTableName.SYNC_METADATA];
+    const operations: string[] = ['INSERT', 'UPDATE', 'DELETE'];
+    for (const table of checkpointInvalidationTables) {
+      for (const operation of operations) {
+        const triggerName = `trg_checkpoint_invalidate_${table}_${operation.toLowerCase()}`;
+        await DatabaseUtil.getInstance().executeSql(`CREATE TRIGGER IF NOT EXISTS ${triggerName}
+          AFTER ${operation} ON ${table}
+          WHEN EXISTS (SELECT 1 FROM vault_sync_checkpoint WHERE id = 1)
+          BEGIN
+            DELETE FROM vault_sync_checkpoint WHERE id = 1;
+          END`);
+      }
+    }
 
     Logger.info('Database tables created successfully');
   }
@@ -511,8 +573,148 @@ export class DatabaseUtil {
    */
   async saveCipherToDatabase(cipher: Cipher) {
     try {
-      // 保存主表数据
-      const cipherData: relationalStore.ValuesBucket = {
+      const rows = this.buildCipherRows(cipher);
+      await DatabaseUtil.getInstance().insertData(DBTableName.MAIN, rows.main);
+      for (const row of rows.keys) { await DatabaseUtil.getInstance().insertData(DBTableName.KEYS, row); }
+      for (const row of rows.logins) { await DatabaseUtil.getInstance().insertData(DBTableName.LOGINS, row); }
+      for (const row of rows.cards) { await DatabaseUtil.getInstance().insertData(DBTableName.CARDS, row); }
+      for (const row of rows.identities) { await DatabaseUtil.getInstance().insertData(DBTableName.IDENTITIES, row); }
+      for (const row of rows.notes) { await DatabaseUtil.getInstance().insertData(DBTableName.NOTES, row); }
+      for (const row of rows.fields) { await DatabaseUtil.getInstance().insertData(DBTableName.FIELDS, row); }
+    } catch (err) {
+      const error = err as BusinessError;
+      Logger.error(`Failed to save cipher to database, error message: ${error.message}`);
+      throw new Error(error.message);
+    }
+  }
+
+  /** 在调用方事务中替换密码项及其子表快照。 */
+  async replaceCipherRows(ciphers: Cipher[], isCurrent: () => boolean): Promise<void> {
+    await DatabaseUtil.initPromise;
+    const store = DatabaseUtil.store;
+    if (!DatabaseUtil.transactionActive || store == null) {
+      throw new Error('Cipher snapshot replacement requires an active transaction and ready store');
+    }
+    const checkCurrent = (): void => {
+      if (!isCurrent()) { throw new Error('vault_sync_session_stale'); }
+    };
+    checkCurrent();
+
+    const seenIds = new Set<string>();
+    for (const cipher of ciphers) {
+      if (seenIds.has(cipher.id)) { throw new Error('Duplicate cipher id in snapshot'); }
+      seenIds.add(cipher.id);
+    }
+
+    // 先删子表，避免无索引外键级联逐项扫描。
+    const tablesToClear: string[] = [DBTableName.KEYS, DBTableName.LOGINS, DBTableName.CARDS,
+      DBTableName.IDENTITIES, DBTableName.FIELDS, DBTableName.NOTES, DBTableName.CIPHER_ACCESS,
+      DBTableName.MAIN];
+    for (const table of tablesToClear) {
+      checkCurrent();
+      await this.deleteAllData(table);
+      checkCurrent();
+    }
+
+    await this.insertCipherRows(store, ciphers, checkCurrent);
+  }
+
+  /** 在调用方事务内仅替换指定项；主表删除依赖已启用的外键级联清理子表。 */
+  async applyCipherDelta(upserts: Cipher[], removedIds: string[], isCurrent: () => boolean): Promise<void> {
+    await DatabaseUtil.initPromise;
+    const store = DatabaseUtil.store;
+    if (!DatabaseUtil.transactionActive || store == null) {
+      throw new Error('Cipher delta requires an active transaction and ready store');
+    }
+    const checkCurrent = (): void => {
+      if (!isCurrent()) { throw new Error('vault_sync_session_stale'); }
+    };
+    checkCurrent();
+
+    const upsertIds = new Set<string>();
+    for (const cipher of upserts) {
+      if (!cipher.id || upsertIds.has(cipher.id)) { throw new Error('Duplicate or invalid cipher id in delta'); }
+      upsertIds.add(cipher.id);
+    }
+    const removedSet = new Set<string>();
+    for (const id of removedIds) {
+      if (!id || removedSet.has(id) || upsertIds.has(id)) {
+        throw new Error('Duplicate or conflicting cipher id in delta');
+      }
+      removedSet.add(id);
+    }
+
+    const idsToReplace = Array.from(upsertIds).concat(removedIds);
+    // 多项同时被删除或替换时，限制绑定参数数量和跨进程调用次数。
+    const batchSize = 200;
+    for (let offset = 0; offset < idsToReplace.length; offset += batchSize) {
+      checkCurrent();
+      const predicates = new relationalStore.RdbPredicates(DBTableName.MAIN);
+      predicates.in('id', idsToReplace.slice(offset, offset + batchSize));
+      await new Promise<void>((resolve, reject) => {
+        store.delete(predicates, (error) => {
+          if (error) { reject(error); return; }
+          resolve();
+        });
+      });
+      checkCurrent();
+    }
+    await this.insertCipherRows(store, upserts, checkCurrent);
+  }
+
+  /** 按固定批次复用统一的字段映射与结果校验。 */
+  private async insertCipherRows(store: relationalStore.RdbStore, ciphers: Cipher[],
+    checkCurrent: () => void): Promise<void> {
+    const batchSize = 200;
+    for (let offset = 0; offset < ciphers.length; offset += batchSize) {
+      checkCurrent();
+      const batch: CipherDatabaseRows[] = [];
+      for (let i = offset; i < Math.min(offset + batchSize, ciphers.length); i++) {
+        batch.push(this.buildCipherRows(ciphers[i]));
+      }
+      const mainRows: relationalStore.ValuesBucket[] = [];
+      const keyRows: relationalStore.ValuesBucket[] = [];
+      const loginRows: relationalStore.ValuesBucket[] = [];
+      const cardRows: relationalStore.ValuesBucket[] = [];
+      const identityRows: relationalStore.ValuesBucket[] = [];
+      const noteRows: relationalStore.ValuesBucket[] = [];
+      const fieldRows: relationalStore.ValuesBucket[] = [];
+      for (const rows of batch) {
+        mainRows.push(rows.main);
+        keyRows.push(...rows.keys);
+        loginRows.push(...rows.logins);
+        cardRows.push(...rows.cards);
+        identityRows.push(...rows.identities);
+        noteRows.push(...rows.notes);
+        fieldRows.push(...rows.fields);
+      }
+      await this.insertCipherBatch(store, DBTableName.MAIN, mainRows, checkCurrent);
+      await this.insertCipherBatch(store, DBTableName.KEYS, keyRows, checkCurrent);
+      await this.insertCipherBatch(store, DBTableName.LOGINS, loginRows, checkCurrent);
+      await this.insertCipherBatch(store, DBTableName.CARDS, cardRows, checkCurrent);
+      await this.insertCipherBatch(store, DBTableName.IDENTITIES, identityRows, checkCurrent);
+      await this.insertCipherBatch(store, DBTableName.NOTES, noteRows, checkCurrent);
+      for (let fieldOffset = 0; fieldOffset < fieldRows.length; fieldOffset += batchSize) {
+        const fieldBatch = fieldRows.slice(fieldOffset, fieldOffset + batchSize);
+        await this.insertCipherBatch(store, DBTableName.FIELDS, fieldBatch, checkCurrent);
+      }
+    }
+  }
+
+  private async insertCipherBatch(store: relationalStore.RdbStore, table: string,
+    rows: relationalStore.ValuesBucket[], checkCurrent: () => void): Promise<void> {
+    checkCurrent();
+    if (rows.length === 0) { return; }
+    const inserted = await store.batchInsert(table, rows);
+    if (inserted !== rows.length) {
+      throw new Error(`Batch insert into ${table} returned unexpected count: ${inserted}`);
+    }
+    checkCurrent();
+  }
+
+  private buildCipherRows(cipher: Cipher): CipherDatabaseRows {
+    const rows: CipherDatabaseRows = {
+      main: {
         id: cipher.id,
         type: cipher.type,
         name: cipher.name,
@@ -525,103 +727,53 @@ export class DatabaseUtil {
         deleted_date: cipher.deletedDate || null,
         notes: cipher.notes || null,
         reprompt: cipher.reprompt
-      };
-      await DatabaseUtil.getInstance().insertData(DBTableName.MAIN, cipherData);
-
-      if (cipher.key) {
-        const cipherKeyData: relationalStore.ValuesBucket = {
-          cipher_id: cipher.id,
-          encrypted_key: cipher.key,
-          encrypted_for: cipher.encryptedFor || null
-        };
-        await DatabaseUtil.getInstance().insertData(DBTableName.KEYS, cipherKeyData);
-      }
-
-      // 保存登录信息
-      if (cipher.login && cipher.type == CipherItemType.LOGIN) {
-        const loginData: relationalStore.ValuesBucket = {
-          id: `${cipher.id}_login`,
-          cipher_id: cipher.id,
-          username: cipher.login.username || '',
-          password: cipher.login.password || '',
-          password_revision_date: cipher.login.passwordRevisionDate || null,
-          totp: cipher.login.totp || null,
-          uris: cipher.login.uris ? JSON.stringify(cipher.login.uris) : null
-        };
-        await DatabaseUtil.getInstance().insertData(DBTableName.LOGINS, loginData);
-      }
-
-      // 保存卡片信息
-      if (cipher.card && cipher.type == CipherItemType.CARD) {
-        const cardData: relationalStore.ValuesBucket = {
-          id: `${cipher.id}_card`,
-          cipher_id: cipher.id,
-          cardholder_name: cipher.card.cardholderName || '',
-          brand: cipher.card.brand || '',
-          number: cipher.card.number || '',
-          exp_month: cipher.card.expMonth || '',
-          exp_year: cipher.card.expYear || '',
-          code: cipher.card.code || ''
-        };
-        await DatabaseUtil.getInstance().insertData(DBTableName.CARDS, cardData);
-      }
-
-      // 保存身份信息
-      if (cipher.identity && cipher.type == CipherItemType.IDENTITY) {
-        const identityData: relationalStore.ValuesBucket = {
-          id: `${cipher.id}_identity`,
-          cipher_id: cipher.id,
-          title: cipher.identity.title || null,
-          first_name: cipher.identity.firstName || null,
-          middle_name: cipher.identity.middleName || null,
-          last_name: cipher.identity.lastName || null,
-          address1: cipher.identity.address1 || null,
-          address2: cipher.identity.address2 || null,
-          address3: cipher.identity.address3 || null,
-          city: cipher.identity.city || null,
-          state: cipher.identity.state || null,
-          postal_code: cipher.identity.postalCode || null,
-          country: cipher.identity.country || null,
-          company: cipher.identity.company || null,
-          email: cipher.identity.email || null,
-          phone: cipher.identity.phone || null,
-          ssn: cipher.identity.ssn || null,
-          username: cipher.identity.username || null,
-          passport_number: cipher.identity.passportNumber || null,
-          license_number: cipher.identity.licenseNumber || null
-        };
-        await DatabaseUtil.getInstance().insertData(DBTableName.IDENTITIES, identityData);
-      }
-
-      // 保存安全笔记
-      if (cipher.secureNote && cipher.type == CipherItemType.NOTE) {
-        const noteData: relationalStore.ValuesBucket = {
-          id: `${cipher.id}_note`,
-          cipher_id: cipher.id,
-          type: cipher.secureNote.type || 0
-        };
-        await DatabaseUtil.getInstance().insertData(DBTableName.NOTES, noteData);
-      }
-
-      // 保存自定义字段
-      if (cipher.fields && Array.isArray(cipher.fields)) {
-        for (let i = 0; i < cipher.fields.length; i++) {
-          const field = cipher.fields[i] as CipherField;
-          const fieldData: relationalStore.ValuesBucket = {
-            id: `${cipher.id}_field_${i}`,
-            cipher_id: cipher.id,
-            name: field.name || '',
-            value: field.value || '',
-            type: field.type || 0
-          };
-          await DatabaseUtil.getInstance().insertData(DBTableName.FIELDS, fieldData);
-        }
-      }
-    } catch (err) {
-      const error = err as BusinessError;
-      Logger.error(`Failed to save cipher to database, error message: ${error.message}`);
-      throw new Error(error.message);
+      },
+      keys: [], logins: [], cards: [], identities: [], notes: [], fields: []
+    };
+    if (cipher.key) {
+      rows.keys.push({ cipher_id: cipher.id, encrypted_key: cipher.key, encrypted_for: cipher.encryptedFor || null });
     }
+    if (cipher.login && cipher.type == CipherItemType.LOGIN) {
+      rows.logins.push({
+        id: `${cipher.id}_login`, cipher_id: cipher.id, username: cipher.login.username || '',
+        password: cipher.login.password || '', password_revision_date: cipher.login.passwordRevisionDate || null,
+        totp: cipher.login.totp || null, uris: cipher.login.uris ? JSON.stringify(cipher.login.uris) : null
+      });
+    }
+    if (cipher.card && cipher.type == CipherItemType.CARD) {
+      rows.cards.push({
+        id: `${cipher.id}_card`, cipher_id: cipher.id, cardholder_name: cipher.card.cardholderName || '',
+        brand: cipher.card.brand || '', number: cipher.card.number || '', exp_month: cipher.card.expMonth || '',
+        exp_year: cipher.card.expYear || '', code: cipher.card.code || ''
+      });
+    }
+    if (cipher.identity && cipher.type == CipherItemType.IDENTITY) {
+      rows.identities.push({
+        id: `${cipher.id}_identity`, cipher_id: cipher.id, title: cipher.identity.title || null,
+        first_name: cipher.identity.firstName || null, middle_name: cipher.identity.middleName || null,
+        last_name: cipher.identity.lastName || null, address1: cipher.identity.address1 || null,
+        address2: cipher.identity.address2 || null, address3: cipher.identity.address3 || null,
+        city: cipher.identity.city || null, state: cipher.identity.state || null,
+        postal_code: cipher.identity.postalCode || null, country: cipher.identity.country || null,
+        company: cipher.identity.company || null, email: cipher.identity.email || null,
+        phone: cipher.identity.phone || null, ssn: cipher.identity.ssn || null,
+        username: cipher.identity.username || null, passport_number: cipher.identity.passportNumber || null,
+        license_number: cipher.identity.licenseNumber || null
+      });
+    }
+    if (cipher.secureNote && cipher.type == CipherItemType.NOTE) {
+      rows.notes.push({ id: `${cipher.id}_note`, cipher_id: cipher.id, type: cipher.secureNote.type || 0 });
+    }
+    if (cipher.fields && Array.isArray(cipher.fields)) {
+      for (let i = 0; i < cipher.fields.length; i++) {
+        const field = cipher.fields[i] as CipherField;
+        rows.fields.push({
+          id: `${cipher.id}_field_${i}`, cipher_id: cipher.id, name: field.name || '',
+          value: field.value || '', type: field.type || 0
+        });
+      }
+    }
+    return rows;
   }
 
   /**

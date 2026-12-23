@@ -475,6 +475,10 @@
       "value": "密码库刷新失败"
     },
     {
+      "name": "vault_force_full_sync",
+      "value": "强制完整同步密码库"
+    },
+    {
       "name": "vault_filter_all",
       "value": "全部（%1$d）"
     },

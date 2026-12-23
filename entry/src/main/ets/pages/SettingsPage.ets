@@ -40,6 +40,7 @@ export struct SettingsPage {
   @StorageLink('localeRevision') @Watch('handleLocaleRevision') localeRevision: number = 0;
   @Prop bottomContentInset: number = 0;
   @Prop @Watch('handleActiveChanged') isActive: boolean = false;
+  @Prop fullSyncBusy: boolean = false;
   @State autoLockTimeoutSeconds: number = AutoLockTimeout.NEVER;
   @State biometricEnabled: boolean = false;
   private biometricEnabling: boolean = false;
@@ -54,6 +55,7 @@ export struct SettingsPage {
   @State appearanceChanging: boolean = false;
   onLockVault: () => void = () => {};
   onLogout: () => void = () => {};
+  onForceFullSync: () => void = () => {};
   private versionName: ResourceStr = $r('app.string.common_unknown');
   @State serverAddressText: string = '';
   email: string = '';
@@ -333,14 +335,36 @@ export struct SettingsPage {
             CipherSection({ title: $r('app.string.settings_account'), titleIcon: $r('app.media.icon_account') }) {
               this.valueRow($r('app.string.settings_logged_in_as'), this.email)
               this.valueRow($r('app.string.settings_server'), this.serverAddressText)
-              Row({ space: 12 }) {
-                Button($r('app.string.common_lock_now')).layoutWeight(1).constraintSize({ minHeight: 44 })
-                  .fontSize(15).fontColor($r('app.color.cipher_action_foreground'))
-                  .backgroundColor($r('app.color.vault_icon_background')).onClick(() => { this.lockVault(); })
-                Button($r('app.string.unlock_logout')).layoutWeight(1).constraintSize({ minHeight: 44 })
-                  .fontSize(15).fontColor($r('sys.color.warning'))
-                  .backgroundColor($r('app.color.translucent_button_background')).onClick(() => { this.logout(); })
-              }.width('100%').margin({ top: 12 })
+              Button({ type: ButtonType.Normal }) {
+                Stack({ alignContent: Alignment.Start }) {
+                  Text($r('app.string.vault_force_full_sync'))
+                    .fontColor($r('app.color.cipher_action_foreground'))
+                    .width('100%').fontSize(15).textAlign(TextAlign.Center)
+                  if (this.fullSyncBusy) {
+                    LoadingProgress().width(20).height(20).color($r('app.color.cipher_action_foreground'))
+                  }
+                }
+                .width('100%').height(44).padding({ left: 12, right: 12 })
+              }
+              .id('settings_force_full_sync').width('100%').padding(0).borderRadius(8)
+              .constraintSize({ minHeight: 44 }).fontSize(15)
+              .fontColor($r('app.color.cipher_action_foreground'))
+              .backgroundColor($r('app.color.vault_icon_background'))
+              .enabled(!this.fullSyncBusy).accessibilityText($r('app.string.vault_force_full_sync'))
+              .onClick(() => {
+                if (!this.fullSyncBusy) {
+                  this.onForceFullSync();
+                }
+              })
+              .margin({ top: 12 })
+              Button($r('app.string.common_lock_now')).type(ButtonType.Normal).width('100%').height(44)
+                .borderRadius(8).padding(0).fontSize(15).fontColor($r('app.color.cipher_action_foreground'))
+                .backgroundColor($r('app.color.vault_icon_background'))
+                .onClick(() => { this.lockVault(); }).margin({ top: 12 })
+              Button($r('app.string.unlock_logout')).type(ButtonType.Normal).width('100%').height(44)
+                .borderRadius(8).padding(0).fontSize(15).fontColor($r('sys.color.warning'))
+                .backgroundColor($r('app.color.translucent_button_background'))
+                .onClick(() => { this.logout(); }).margin({ top: 12 })
             }
             CipherSection({ title: $r('app.string.settings_tools'), titleIcon: $r('app.media.icon_settings') }) {
               this.actionRow($r('app.string.transfer_import_title'), 'settings_import_data',

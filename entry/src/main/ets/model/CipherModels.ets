@@ -68,6 +68,8 @@ export interface Cipher {
   // 保留姓名分量，以便语言切换后按目标语言顺序重新组合
   identityFirstName?: string;
   identityLastName?: string;
+  // 列表搜索用的完整卡号，仅列表加载时保留在内存；显示仍用脱敏副标题
+  cardNumber?: string;
   // 仅记录登录项是否配置 TOTP，列表不保留 TOTP 密钥明文
   hasTotp?: boolean;
 }
@@ -347,6 +349,24 @@ export interface VaultCollection {
 export interface VaultOrganizationProfile {
   organizations?: VaultOrganization[] | null;
   organizationsNew?: VaultOrganization[] | null;
+  /** 官方同步响应中的旧式用户密钥包裹值。 */
+  key?: string | null;
+  Key?: string | null;
+}
+
+/** 官方同步响应中的主密码解包信息；保留新旧大小写字段。 */
+export interface VaultMasterPasswordUnlock {
+  masterKeyWrappedUserKey?: string | null;
+  MasterKeyWrappedUserKey?: string | null;
+  masterKeyEncryptedUserKey?: string | null;
+  MasterKeyEncryptedUserKey?: string | null;
+}
+
+export interface VaultUserDecryption {
+  hasMasterPassword?: boolean;
+  HasMasterPassword?: boolean;
+  masterPasswordUnlock?: VaultMasterPasswordUnlock | null;
+  MasterPasswordUnlock?: VaultMasterPasswordUnlock | null;
 }
 
 export interface VaultSyncResponse {
@@ -360,7 +380,8 @@ export interface VaultSyncResponse {
   domains?: Object | null;
   Domains?: Object | null;
   sends?: Object[] | null;
-  userDecryption?: Object | null;
+  userDecryption?: VaultUserDecryption | null;
+  UserDecryption?: VaultUserDecryption | null;
 }
 
 export enum CipherDetailMode {

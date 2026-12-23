@@ -35,7 +35,7 @@ export class CipherDetailViewModel {
   /** 导出时只读取一次详情子表，避免逐条全表查询。普通详情页仍实时读取。 */
   async prepareBatchRead(): Promise<void> {
     const rows: Map<string, relationalStore.ValuesBucket[]> = new Map();
-    for (const table of [DBTableName.LOGINS, DBTableName.CARDS, DBTableName.IDENTITIES,
+    for (const table of [DBTableName.MAIN, DBTableName.LOGINS, DBTableName.CARDS, DBTableName.IDENTITIES,
       DBTableName.NOTES, DBTableName.FIELDS]) {
       rows.set(table, await DatabaseUtil.getInstance().queryAllData(table));
     }
@@ -53,9 +53,10 @@ export class CipherDetailViewModel {
   }
 
   /**
-   * 获取完整的密码项详情
+   * 获取完整的密码项详情；菜单复制等不需要备注的调用方可以跳过备注读取。
    */
-  async getCipherDetail(cipher: Cipher, includeCollections: boolean = false): Promise<Cipher> {
+  async getCipherDetail(cipher: Cipher, includeCollections: boolean = false,
+    includeNotes: boolean = true): Promise<Cipher> {
     this.isCipherDecrypted = false;
     const accessRevision = VaultOrganizationRepository.accessRevision();
     // 从此处开始填充供界面使用的明文对象，完成前禁止进入编辑保存流程
@@ -65,6 +66,10 @@ export class CipherDetailViewModel {
       cipher.collectionNames = await VaultOrganizationRepository.loadCollectionNames(cipher, baseKey);
     }
     this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
+    // 列表已不再解密备注，详情和导出在这里按条目密钥补读。
+    if (includeNotes) {
+      cipher.notes = await this.decryptNotes(cipher.id);
+    }
     // 根据类型获取详细信息
     switch (cipher.type) {
       case CipherItemType.LOGIN:
@@ -88,6 +93,22 @@ export class CipherDetailViewModel {
     }
     this.isCipherDecrypted = true;
     return cipher;
+  }
+
+  /** 优先从批量缓存读取，普通详情再按 ID 读取主表，只在详情使用时解密备注。 */
+  private async decryptNotes(cipherId: string): Promise<string> {
+    const batchRows = this.batchRows?.get(DBTableName.MAIN);
+    let row: relationalStore.ValuesBucket | undefined;
+    if (batchRows) {
+      row = batchRows.find(item => item.id === cipherId);
+    } else {
+      row = await DatabaseUtil.getInstance().querySingleRow(DBTableName.MAIN, cipherId);
+    }
+    if (!row) {
+      return '';
+    }
+    const encNotes = row.notes as string | null | undefined;
+    return encNotes ? await CryptoUtil.decryptField(encNotes, this.cipherKey) : '';
   }
 
   /**
