@@ -158,7 +158,8 @@ test('failed update preserves edit mode and never reloads or navigates', async (
     Logger: { error() {} }, AppErrorDialog: { showError: () => calls.push('error') }
   });
   const cipher = { type: 1, name: 'Edited value', login: { uris: [{ uri: 'https://example.invalid' }] } };
-  Object.assign(subject, { cipher, editUris: cipher.login.uris, isSaving: false, isEditable: true,
+  Object.assign(subject, { cipher, editUris: cipher.login.uris, isSaving: false, isEditable: true, isLoading: false,
+    isDetailLoaded: true, hasUnsavedChanges: () => true, changeEditMode() {},
     viewModel: { updateCipher: async () => { throw new Error('server rejected'); } }, getUIContext: () => ({}),
     loadCipherDetail: () => calls.push('reload'), pathInfos: { pop: () => calls.push('navigate') } });
   await subject.saveCipher();
@@ -213,7 +214,7 @@ test('history confirmation stays open when its subsequent reload fails', async (
       Logger: { error() {} }, console: { error() {} },
       AppErrorDialog: { showError: (...args) => messages.push(args) }
     });
-    Object.assign(subject, { dbUtil: {
+    Object.assign(subject, { historyLoadGeneration: 0, appearanceGeneration: 0, searchText: '', dbUtil: {
       queryHistoryBySearch: async () => { throw new Error('database failed'); },
       queryAllHistory: async () => { throw new Error('database failed'); }
     }, getUIContext: () => ({}) });
@@ -577,4 +578,3 @@ test('failed credential deactivation leaves relogin confirmation available witho
   await assert.rejects(item.confirmRelogin(), /Disk full/);
   assert.equal(item.needRelogin, true);
 });
-
