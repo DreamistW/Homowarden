@@ -1,21 +1,12 @@
-import { Cipher, CipherDisplayNameKind, CipherDisplaySubtitleKind } from '../model/CipherModels';
+import {
+  Cipher, CipherCopyField, CipherDisplayNameKind, CipherDisplaySubtitleKind
+} from '../model/CipherModels';
 import { CipherItemType } from '../utils/Constants';
 import { canDeleteCipher } from '../utils/VaultOrganizationRepository';
 
 /** 为危险操作标记文字样式，供右键和更多菜单共用。 */
 interface CipherMenuItem extends MenuElement {
   destructive?: boolean;
-}
-
-export enum CipherCopyField {
-  USERNAME = 0,
-  PASSWORD = 1,
-  TOTP = 2,
-  CARD_NUMBER = 3,
-  SECURITY_CODE = 4,
-  EMAIL = 5,
-  PHONE = 6,
-  ADDRESS = 7
 }
 
 /** 密码库列表和详情共用相同的条目类型图标。 */
@@ -127,7 +118,11 @@ export struct CipherItem {
     return items;
   }
 
+  /** 空字段不生成快捷复制项；旧调用缺少字段可用性信息时保持原有菜单。 */
   private addCopyMenuItem(items: MenuElement[], label: ResourceStr, field: CipherCopyField): void {
+    if (this.cipher.copyFields && !this.cipher.copyFields.includes(field)) {
+      return;
+    }
     items.push({
       value: label,
       action: () => this.onCopyField?.(field)

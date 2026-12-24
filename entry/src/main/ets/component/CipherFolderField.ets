@@ -77,6 +77,8 @@ export struct CipherFolderField {
     } else {
       Text(this.options.find((option: FolderOption) => option.value === this.folderId)?.text ??
         $r('app.string.folder_unavailable')).fontSize(14).width('100%')
+        .copyOption(CopyOptions.LocalDevice)
+        .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
     }
   }
 

@@ -3,7 +3,9 @@ import { VaultDelta, VaultDeltaIndex, VaultDeltaPlan } from '../utils/VaultDelta
 import { getAccountRevisionDate, getAllCiphers, VaultSyncProgress } from '../network/CipherApi';
 import { ALL_FOLDERS, FolderView, FolderOption, VaultFolder, VaultScopeGroup } from '../model/FolderModels';
 import { FolderRepository } from '../utils/FolderRepository';
-import { Cipher, CipherDisplayNameKind, CipherDisplaySubtitleKind, VaultSyncResponse } from '../model/CipherModels';
+import {
+  Cipher, CipherCopyField, CipherDisplayNameKind, CipherDisplaySubtitleKind, CipherIdentity, VaultSyncResponse
+} from '../model/CipherModels';
 import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import { Logger } from '@nzy/logger';
 import {
@@ -1320,7 +1322,7 @@ export class VaultViewModel {
         continue;
       }
       const cipher = this.createListCipherBase(cipherData, cipherKeysById.get(cipherId),
-        loginsById.get(cipherId), accessRows);
+        loginsById.get(cipherId), cardsById.get(cipherId), identitiesById.get(cipherId), accessRows);
       ciphers.push(cipher);
       const baseKey = cipher.organizationId ? organizationKeys.get(cipher.organizationId) : symmetricKey;
       if (!baseKey) {
@@ -1550,6 +1552,7 @@ export class VaultViewModel {
   /** 创建仅含元数据的列表对象，实际明文字段由 ETS 或原生解密路径填入。 */
   private createListCipherBase(cipherData: relationalStore.ValuesBucket,
     keyData: relationalStore.ValuesBucket | undefined, loginData: relationalStore.ValuesBucket | undefined,
+    cardData: relationalStore.ValuesBucket | undefined, identityData: relationalStore.ValuesBucket | undefined,
     accessRows: Map<string, relationalStore.ValuesBucket>): Cipher {
     const rawRevisionDate = cipherData.revision_date as string;
     const cipherId = cipherData.id as string;
@@ -1579,18 +1582,52 @@ export class VaultViewModel {
     // 详情可以显示受限提示，是否可读取验证码仍由 viewPassword 决定。
     cipher.hasTotp = cipher.type === CipherItemType.LOGIN &&
       loginData?.totp !== null && loginData?.totp !== undefined && loginData.totp.toString().length > 0;
+    cipher.copyFields = this.getEncryptedCopyFields(cipher.type, loginData, cardData, identityData);
     cipher.displayNameKind = CipherDisplayNameKind.USER_VALUE;
     cipher.displaySubtitleKind = CipherDisplaySubtitleKind.USER_VALUE;
     return cipher;
   }
 
-  /** 解密失败时清除明文字段并降低权限，文案交界面按当前语言解析。 */
+  /** 菜单弹出时按列表投影判断可复制项；明文不驻留列表，存在密文即视为字段有值。 */
+  private getEncryptedCopyFields(type: CipherItemType, loginData: relationalStore.ValuesBucket | undefined,
+    cardData: relationalStore.ValuesBucket | undefined,
+    identityData: relationalStore.ValuesBucket | undefined): CipherCopyField[] {
+    const fields: CipherCopyField[] = [];
+    if (type === CipherItemType.LOGIN) {
+      if (this.hasStoredValue(loginData, 'username')) { fields.push(CipherCopyField.USERNAME); }
+      if (this.hasStoredValue(loginData, 'password')) { fields.push(CipherCopyField.PASSWORD); }
+      if (this.hasStoredValue(loginData, 'totp')) { fields.push(CipherCopyField.TOTP); }
+    } else if (type === CipherItemType.CARD) {
+      if (this.hasStoredValue(cardData, 'number')) { fields.push(CipherCopyField.CARD_NUMBER); }
+      if (this.hasStoredValue(cardData, 'code')) { fields.push(CipherCopyField.SECURITY_CODE); }
+    } else if (type === CipherItemType.IDENTITY) {
+      if (this.hasStoredValue(identityData, 'username')) { fields.push(CipherCopyField.USERNAME); }
+      if (this.hasStoredValue(identityData, 'email')) { fields.push(CipherCopyField.EMAIL); }
+      if (this.hasStoredValue(identityData, 'phone')) { fields.push(CipherCopyField.PHONE); }
+      if (this.hasStoredValue(identityData, 'address1') || this.hasStoredValue(identityData, 'address2') ||
+        this.hasStoredValue(identityData, 'address3') || this.hasStoredValue(identityData, 'city') ||
+        this.hasStoredValue(identityData, 'state') || this.hasStoredValue(identityData, 'postal_code') ||
+        this.hasStoredValue(identityData, 'country')) {
+        fields.push(CipherCopyField.ADDRESS);
+      }
+    }
+    return fields;
+  }
+
+  /** 空字段入库时保存为 null 或空串，按列内容即可判断是否存在可复制密文。 */
+  private hasStoredValue(row: relationalStore.ValuesBucket | undefined, column: string): boolean {
+    const value = row?.[column];
+    return value !== undefined && value !== null && value.toString().length > 0;
+  }
+
+  /** 解密失败时清除明文字段和复制可用性并降低权限，文案交界面按当前语言解析。 */
   private markCipherDecryptionFailed(cipher: Cipher): void {
     cipher.name = '';
     cipher.subtitle = '';
     cipher.displayNameKind = CipherDisplayNameKind.DECRYPTION_FAILED;
     cipher.displaySubtitleKind = CipherDisplaySubtitleKind.DECRYPTION_FAILED;
     cipher.notes = null;
+    cipher.copyFields = [];
     cipher.edit = false;
     if (cipher.organizationId) {
       cipher.permissions = { delete: false, restore: false };
@@ -1605,7 +1642,7 @@ export class VaultViewModel {
     accessRows: Map<string, relationalStore.ValuesBucket>): Promise<Cipher> {
     const cipherId = cipherData.id as string;
     const cipher = this.createListCipherBase(cipherData, cipherKeysById.get(cipherId),
-      loginsById.get(cipherId), accessRows);
+      loginsById.get(cipherId), cardsById.get(cipherId), identitiesById.get(cipherId), accessRows);
     VaultDiagnostics.recordCipherInput(counts, cipher);
     const baseKey = cipher.organizationId ? organizationKeys.get(cipher.organizationId) : symmetricKey;
     if (baseKey) {
@@ -1952,8 +1989,36 @@ export class VaultViewModel {
       identityFirstName: identityFirstName,
       identityLastName: identityLastName,
       cardNumber: cipher.card?.number ?? cipher.cardNumber,
-      hasTotp: cipher.hasTotp || (cipher.type === CipherItemType.LOGIN && !!cipher.login?.totp)
+      hasTotp: cipher.hasTotp || (cipher.type === CipherItemType.LOGIN && !!cipher.login?.totp),
+      copyFields: this.getPlainCopyFields(cipher)
     };
+  }
+
+  /** 本地变更写回列表副本时按实际明文生成快捷复制字段集合，空字符串不生成菜单项。 */
+  private getPlainCopyFields(cipher: Cipher): CipherCopyField[] {
+    const fields: CipherCopyField[] = [];
+    if (cipher.type === CipherItemType.LOGIN) {
+      if (cipher.login?.username) { fields.push(CipherCopyField.USERNAME); }
+      if (cipher.login?.password) { fields.push(CipherCopyField.PASSWORD); }
+      if (cipher.login?.totp) { fields.push(CipherCopyField.TOTP); }
+    } else if (cipher.type === CipherItemType.CARD) {
+      if (cipher.card?.number) { fields.push(CipherCopyField.CARD_NUMBER); }
+      if (cipher.card?.code) { fields.push(CipherCopyField.SECURITY_CODE); }
+    } else if (cipher.type === CipherItemType.IDENTITY && cipher.identity) {
+      const identity = cipher.identity;
+      if (identity.username) { fields.push(CipherCopyField.USERNAME); }
+      if (identity.email) { fields.push(CipherCopyField.EMAIL); }
+      if (identity.phone) { fields.push(CipherCopyField.PHONE); }
+      if (this.hasIdentityAddress(identity)) { fields.push(CipherCopyField.ADDRESS); }
+    }
+    return fields;
+  }
+
+  /** 地址快捷复制会把各部分去空白后拼接，只有任一部分有内容时才展示复制项。 */
+  private hasIdentityAddress(identity: CipherIdentity): boolean {
+    const parts: (string | null | undefined)[] = [identity.address1, identity.address2, identity.address3,
+      identity.city, identity.state, identity.postalCode, identity.country];
+    return parts.some((part: string | null | undefined) => !!part && part.trim().length > 0);
   }
 
   private getPlainSubtitle(cipher: Cipher): string {

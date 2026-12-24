@@ -1,6 +1,18 @@
 import { CipherFieldType, CipherItemType } from '../utils/Constants';
 import { VaultFolder } from './FolderModels';
 
+/** 密码库列表快捷复制字段，用于记录条目实际存在值的复制项。 */
+export enum CipherCopyField {
+  USERNAME = 0,
+  PASSWORD = 1,
+  TOTP = 2,
+  CARD_NUMBER = 3,
+  SECURITY_CODE = 4,
+  EMAIL = 5,
+  PHONE = 6,
+  ADDRESS = 7
+}
+
 /** 新建密码项时由密码库传入的密钥、类型和默认文件夹。 */
 export interface AddCipherParams {
   symmetricKey: string;
@@ -72,6 +84,8 @@ export interface Cipher {
   cardNumber?: string;
   // 仅记录登录项是否配置 TOTP，列表不保留 TOTP 密钥明文
   hasTotp?: boolean;
+  // 列表投影中实际存在值的快捷复制字段，菜单据此隐藏空字段的复制选项
+  copyFields?: CipherCopyField[];
 }
 
 /**

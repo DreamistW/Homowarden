@@ -133,6 +133,8 @@ export struct TotpDisplayItem {
         .fontSize(16)
         .fontFamily('monospace')
         .layoutWeight(1)
+        .copyOption(CopyOptions.LocalDevice)
+        .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
 
       // 状态指示器
       Circle()

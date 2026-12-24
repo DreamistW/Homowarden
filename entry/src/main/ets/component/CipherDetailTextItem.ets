@@ -29,6 +29,8 @@ export struct CipherDetailTextItem {
   @Prop showHideButton: boolean = false;
   // 是否显示复制按钮
   @Prop showCopyButton: boolean = true;
+  // 查看态是否允许选择文本；默认隐藏字段由调用方传 false 关闭系统选择菜单。
+  @Prop selectable: boolean = true;
   // 占位符样式
   @Prop placeholder: ResourceStr = '••••••••';
   // 是否编辑模式
@@ -89,6 +91,9 @@ export struct CipherDetailTextItem {
       Text(this.content ? (this.showContent ? this.content : this.placeholder) : '')
         .fontSize(16)
         .layoutWeight(1)
+        .copyOption(this.canSelectText() ? CopyOptions.LocalDevice : CopyOptions.None)
+        .textSelectable(this.canSelectText() ? TextSelectableMode.SELECTABLE_FOCUSABLE :
+          TextSelectableMode.UNSELECTABLE)
         .transition(TransitionEffect.opacity(0))
     }
 
@@ -195,6 +200,11 @@ export struct CipherDetailTextItem {
     .constraintSize({ minHeight: this.isEditable || this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
     .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING,
       bottom: this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
+  }
+
+  /** 查看态只对已显示的明文启用选择；编辑态由输入框处理，默认隐藏字段保持关闭。 */
+  private canSelectText(): boolean {
+    return !this.isEditable && this.selectable && this.showContent && !!this.content;
   }
 
   private getAccessibilityLabel(): string {

@@ -207,7 +207,8 @@ export class VaultListCache {
       identityFirstName: item.identityFirstName,
       identityLastName: item.identityLastName,
       cardNumber: item.cardNumber,
-      hasTotp: item.hasTotp
+      hasTotp: item.hasTotp,
+      copyFields: item.copyFields?.slice()
     };
   }
 

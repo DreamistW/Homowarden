@@ -5,7 +5,9 @@ import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { CredentialStore } from '../utils/CredentialStore';
 import { RecentCipherStore } from '../utils/RecentCipherStore';
 import { EntryRouter } from '../../../../EntryRouter';
-import { AddCipherParams, Cipher, CipherDetailMode, CipherDetailParams, CipherIdentity } from '../model/CipherModels';
+import {
+  AddCipherParams, Cipher, CipherCopyField, CipherDetailMode, CipherDetailParams, CipherIdentity
+} from '../model/CipherModels';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../component/PullRefreshHeader';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { common, Want } from '@kit.AbilityKit';
@@ -22,7 +24,7 @@ import { DataPreferences } from '@abner/datastore';
 import {
   CipherItemType, FilterType, NEED_RELOAD_CIPHERS, VAULT_INITIAL_LOADING_INDICATOR_DELAY_MS
 } from '../utils/Constants';
-import { CipherCopyField, CipherItem } from '../component/CipherItem';
+import { CipherItem } from '../component/CipherItem';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { VaultChangeNotifier, VaultLocalChange, VaultLocalChangeType } from '../utils/VaultChangeNotifier';
 import { MainNavigationItem, mainNavigationItems, MainTab } from '../component/MainNavigationItems';

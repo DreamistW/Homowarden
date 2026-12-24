@@ -84,6 +84,8 @@ export struct CipherDetailDropdownItem {
           .fontSize(16)
           .flexGrow(this.stackLabels ? 0 : 1)
           .margin({ top: this.stackLabels ? 2 : 0 })
+          .copyOption(CopyOptions.LocalDevice)
+          .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
       }
     }
     .width('100%')
