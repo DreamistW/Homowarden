@@ -22,10 +22,26 @@ const PC_MIN_WINDOW_HEIGHT = 480;
 const RESPONSIVE_MIN_VIEWPORT_SIZE = 600;
 export default class EntryAbility extends UIAbility {
   private mainWindow?: window.Window;
+  private pcWindow?: window.Window;
   private windowStage?: window.WindowStage;
   private preferredOrientation?: window.Orientation;
   private readonly onMainWindowSizeChange = (size: window.Size): void => {
     void this.updateResponsiveOrientation(size.width, size.height);
+  };
+  private readonly onPcWindowWillClose = async (): Promise<boolean> => {
+    const currentWindow = this.pcWindow;
+    if (!currentWindow) {
+      return false;
+    }
+
+    try {
+      await currentWindow.minimize();
+      hilog.info(DOMAIN, 'windowClose', 'PC main window minimized from the close button.');
+      return true;
+    } catch (error) {
+      hilog.error(DOMAIN, 'windowClose', 'Failed to minimize PC main window: %{public}s', JSON.stringify(error));
+      return false;
+    }
   };
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -96,6 +112,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('windowStage', windowStage);
     WindowPrivacyUtil.setWindowStage(windowStage);
     this.configureResponsiveOrientation(windowStage);
+    this.configurePcWindowClose(windowStage);
     void this.configurePcWindowLimits(windowStage);
 
     void this.loadContentWithPrivacy(windowStage);
@@ -198,6 +215,20 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private configurePcWindowClose(windowStage: window.WindowStage): void {
+    if (!FormFactorUtil.isPc()) {
+      return;
+    }
+
+    try {
+      this.pcWindow = windowStage.getMainWindowSync();
+      this.pcWindow.on('windowWillClose', this.onPcWindowWillClose);
+    } catch (error) {
+      hilog.error(DOMAIN, 'windowClose', 'Failed to configure PC window close behavior: %{public}s',
+        JSON.stringify(error));
+    }
+  }
+
   onWindowStageWillDestroy(): void {
     // 窗口仍可用，必须在这里解绑；onWindowStageDestroy 时 Window 已是 nullptr
     const stage = this.windowStage;
@@ -208,6 +239,7 @@ export default class EntryAbility extends UIAbility {
       }
     }
     this.windowStage = undefined;
+    this.unregisterPcWindowWillClose();
     this.unregisterMainWindowSizeChange();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageWillDestroy');
   }
@@ -222,6 +254,7 @@ export default class EntryAbility extends UIAbility {
     }
     this.windowStage = undefined;
     this.mainWindow = undefined;
+    this.pcWindow = undefined;
     this.preferredOrientation = undefined;
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
@@ -239,6 +272,20 @@ export default class EntryAbility extends UIAbility {
         'Failed to unregister windowSizeChange: %{public}s', JSON.stringify(error));
     }
     this.mainWindow = undefined;
+  }
+
+  private unregisterPcWindowWillClose(): void {
+    const currentWindow = this.pcWindow;
+    if (!currentWindow) {
+      return;
+    }
+
+    try {
+      currentWindow.off('windowWillClose', this.onPcWindowWillClose);
+    } catch (error) {
+      hilog.error(DOMAIN, 'windowClose', 'Failed to unregister windowWillClose: %{public}s', JSON.stringify(error));
+    }
+    this.pcWindow = undefined;
   }
 
   onForeground(): void {
