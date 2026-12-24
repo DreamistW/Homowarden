@@ -50,6 +50,10 @@ function fixture() {
     '@abner/datastore': { DataPreferences: { getInstance: () => ({ getSync: () => 0 }) } },
     '@nzy/logger': { Logger: { info() {}, error() {} } },
     '../network/CipherApi': {},
+    '../utils/NativeVaultDecrypt': { NativeVaultDecrypt: {
+      async unwrapCipherKeys() { throw new Error('Native bridge unavailable in Node'); },
+      async decryptFields() { throw new Error('Native bridge unavailable in Node'); }
+    } },
     '../utils/DatabaseUtil': { DatabaseUtil: { getInstance: () => database } },
     '../utils/CredentialStore': { CredentialStore: { sessionSync: () => ({ owner: 'synthetic-owner', values: {} }) } },
     '../utils/CryptoUtil': { CryptoUtil: {

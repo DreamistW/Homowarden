@@ -14,7 +14,7 @@ global.$r = name => name;
 global.AppStorage = { get: () => 0, setOrCreate() {} };
 
 /** 仅替换设备、日志和持久层边界，所有业务方法都来自实际 ArkTS 源码。 */
-function fixture() {
+function fixture(nativeDecrypt = {}) {
   const logs = [];
   const tables = new Map([
     ['vault_folders', []], ['ciphers', []], ['cipher_keys', []], ['logins', []],
@@ -103,6 +103,11 @@ function fixture() {
       async getAllCiphers() { counts.requests++; return typeof response === 'function' ? await response() : response; },
       async getAccountRevisionDate() { counts.revisions++; return accountRevisionDate; }
     },
+    '../utils/NativeVaultDecrypt': { NativeVaultDecrypt: {
+      async unwrapCipherKeys() { throw new Error('Native bridge unavailable in Node'); },
+      async decryptFields() { throw new Error('Native bridge unavailable in Node'); },
+      ...nativeDecrypt
+    } },
     '../utils/DatabaseUtil': { DatabaseUtil: { getInstance: () => database } },
     '../utils/CredentialStore': { CredentialStore: { sessionSync: () => session, querySync: () => '' } },
     '../utils/CryptoUtil': { CryptoUtil: {
@@ -170,6 +175,65 @@ function personalCipher(id, key = 'enc:item-key') {
     login: { username: `enc:${id}@example.test`, password: 'enc:secret', totp: null, uris: [] },
     folderId: 'folder-0', organizationId: null, favorite: false, edit: true };
 }
+
+for (const failedStage of ['unwrap', 'fields']) {
+  test(`原生${failedStage}批量返回运行错误时回退并且只统计一次`, async () => {
+    let fieldsCalled = false;
+    const f = fixture({
+      async unwrapCipherKeys() {
+        return { values: ['key-first', 'key-second'],
+          errors: ['ok', failedStage === 'unwrap' ? 'native_error' : 'ok'] };
+      },
+      async decryptFields(keys) {
+        fieldsCalled = true;
+        return { values: keys.map(() => 'discarded'),
+          errors: keys.map((_, index) => index === 1 ? 'native_error' : 'ok') };
+      }
+    });
+    f.metadata.value = { owner: f.session.owner, lastSuccessfulSyncAt: 100 };
+    await f.database.saveCipherToDatabase(personalCipher('first'));
+    await f.database.saveCipherToDatabase(personalCipher('second'));
+
+    assert.equal(await f.vault.loadCiphers(false), true);
+    assert.equal(fieldsCalled, failedStage === 'fields');
+    assert.deepEqual(f.vault.allCiphers.map(item => item.name), ['first', 'second']);
+    assert.equal(f.counts.cipherKeyDecryptions, 2);
+    const loadEventLine = f.logs.find(line => line.includes('"eventType":"vault_load"'));
+    const loadEvent = JSON.parse(loadEventLine.slice('[VAULT_DIAG] '.length));
+    assert.equal(loadEvent.counts.totalCount, 2);
+    assert.equal(loadEvent.counts.failedCount, 0);
+    assert.ok(f.logs.some(line => line.includes('"reason":"js_fallback"')));
+  });
+}
+
+test('原生字段校验不通过时保留失败占位，不重试正常条目', async () => {
+  const f = fixture({
+    async unwrapCipherKeys(keys) {
+      return { values: keys.map(() => 'cipher-key'), errors: keys.map(() => 'ok') };
+    },
+    async decryptFields(_keys, ciphertexts) {
+      return { values: ciphertexts.map(value => value.slice(4)),
+        errors: ciphertexts.map(value => value === 'enc:broken' ? 'mac_failed' : 'ok') };
+    },
+    toError(code) {
+      assert.equal(code, 'mac_failed');
+      return new Error('MAC verification failed');
+    }
+  });
+  f.metadata.value = { owner: f.session.owner, lastSuccessfulSyncAt: 100 };
+  await f.database.saveCipherToDatabase(personalCipher('broken'));
+  await f.database.saveCipherToDatabase(personalCipher('readable'));
+
+  assert.equal(await f.vault.loadCiphers(false), false);
+  assert.equal(f.vault.lastError.message, 'vault_decryption_partial');
+  assert.deepEqual(f.vault.allCiphers.map(item => item.name), ['readable', '']);
+  assert.equal(f.counts.cipherKeyDecryptions, 0);
+  const loadEventLine = f.logs.find(line => line.includes('"eventType":"vault_load"'));
+  const loadEvent = JSON.parse(loadEventLine.slice('[VAULT_DIAG] '.length));
+  assert.equal(loadEvent.counts.totalCount, 2);
+  assert.equal(loadEvent.counts.fieldAuthFailureCount, 1);
+  assert.ok(!f.logs.some(line => line.includes('"reason":"js_fallback"')));
+});
 
 /** 新建独立模块实例模拟进程重启，只转移磁盘快照，不共享内存基线或登录会话。 */
 async function coldStart(previous, mutate = () => {}) {

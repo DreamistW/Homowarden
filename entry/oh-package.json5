@@ -6,7 +6,8 @@
   "author": "",
   "license": "",
   "dependencies": {
-    "libqrscanner.so": "file:./src/main/cpp/types/libqrscanner"
+    "libqrscanner.so": "file:./src/main/cpp/types/libqrscanner",
+    "libhomowardencrypto.so": "file:./src/main/cpp/types/libhomowardencrypto"
   }
 }
 

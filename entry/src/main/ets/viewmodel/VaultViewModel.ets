@@ -38,6 +38,7 @@ import { CipherDetailViewModel } from './CipherDetailViewModel';
 import { VaultChangeNotifier } from '../utils/VaultChangeNotifier';
 import { VaultSyncKeyGuard } from '../utils/VaultSyncKeyGuard';
 import { VaultBaseline, VaultListCache, VaultListCacheContext, VaultListStats } from '../utils/VaultListCache';
+import { NativeDecryptBatchResult, NativeVaultDecrypt } from '../utils/NativeVaultDecrypt';
 
 /** 每个调用方独立携带加载计划，避免共享请求让另一窗口跳过自己的列表加载。 */
 interface VaultSyncRun {
@@ -1083,7 +1084,7 @@ export class VaultViewModel {
     let ciphers: Cipher[] = [];
     try {
       ciphers = await this.buildCiphersFromData(cipherRows, keys, logins, cards, identities, run.counts, symmetricKey,
-        organizationKeys, accessRows, reuse);
+        organizationKeys, accessRows, reuse, run.operationId, run.source);
     } finally {
       run.decryptMs = Date.now() - decryptStarted;
       VaultDiagnostics.logStage(run.operationId, run.source, 'decrypt', run.decryptMs, cipherRows.length);
@@ -1254,7 +1255,26 @@ export class VaultViewModel {
     loginsById: Map<string, relationalStore.ValuesBucket>, cardsById: Map<string, relationalStore.ValuesBucket>,
     identitiesById: Map<string, relationalStore.ValuesBucket>, counts: VaultLoadCounts,
     symmetricKey: string, organizationKeys: Map<string, string>,
-    accessRows: Map<string, relationalStore.ValuesBucket>, reuse?: Map<string, Cipher>): Promise<Cipher[]> {
+    accessRows: Map<string, relationalStore.ValuesBucket>, reuse?: Map<string, Cipher>,
+    operationId?: string, source?: string): Promise<Cipher[]> {
+    if (ciphersData.length === 0) {
+      return [];
+    }
+    const nativeStartedAt = Date.now();
+    const nativeCiphers = await this.buildCiphersFromDataNative(ciphersData, cipherKeysById, loginsById, cardsById,
+      identitiesById, counts, symmetricKey, organizationKeys, accessRows, reuse);
+    if (nativeCiphers !== null) {
+      if (operationId) {
+        VaultDiagnostics.logStage(operationId, source ?? '', 'native_list_decrypt',
+          Date.now() - nativeStartedAt, nativeCiphers.length);
+      }
+      this.sortCiphersByName(nativeCiphers);
+      return nativeCiphers;
+    }
+    if (operationId) {
+      VaultDiagnostics.logStage(operationId, source ?? '', 'native_list_decrypt',
+        Date.now() - nativeStartedAt, ciphersData.length, 'js_fallback');
+    }
     const ciphers: Cipher[] = [];
     const batchSize: number = VAULT_DECRYPT_BATCH_SIZE;
     for (let start: number = 0; start < ciphersData.length; start += batchSize) {
@@ -1273,21 +1293,308 @@ export class VaultViewModel {
       ));
       ciphers.push(...batchCiphers);
     }
-
-    ciphers.sort((a: Cipher, b: Cipher) => {
-      if (!a.name && !b.name) {
-        return 0;
-      }
-      if (!a.name) {
-        return 1;
-      }
-      if (!b.name) {
-        return -1;
-      }
-      return a.name.localeCompare(b.name, LocaleUtil.getLanguage());
-    })
-
+    this.sortCiphersByName(ciphers);
     return ciphers;
+  }
+
+  /** 原生批量解密列表字段；NAPI/TaskPool 不可用时返回 null，由调用方回到原 ETS 实现。 */
+  private async buildCiphersFromDataNative(ciphersData: relationalStore.ValuesBucket[],
+    cipherKeysById: Map<string, relationalStore.ValuesBucket>,
+    loginsById: Map<string, relationalStore.ValuesBucket>, cardsById: Map<string, relationalStore.ValuesBucket>,
+    identitiesById: Map<string, relationalStore.ValuesBucket>, counts: VaultLoadCounts,
+    symmetricKey: string, organizationKeys: Map<string, string>,
+    accessRows: Map<string, relationalStore.ValuesBucket>,
+    reuse?: Map<string, Cipher>): Promise<Cipher[] | null> {
+    const rowCount = ciphersData.length;
+    const ciphers: Cipher[] = [];
+    const workIndices: number[] = [];
+    const baseKeys: string[] = [];
+    const wrappedKeys: string[] = [];
+    const missingBaseRows: number[] = [];
+    for (let i = 0; i < rowCount; i++) {
+      const cipherData = ciphersData[i];
+      const cipherId = cipherData.id as string;
+      const cached = reuse?.get(cipherId);
+      if (cached) {
+        ciphers.push(cached);
+        continue;
+      }
+      const cipher = this.createListCipherBase(cipherData, cipherKeysById.get(cipherId),
+        loginsById.get(cipherId), accessRows);
+      ciphers.push(cipher);
+      const baseKey = cipher.organizationId ? organizationKeys.get(cipher.organizationId) : symmetricKey;
+      if (!baseKey) {
+        missingBaseRows.push(i);
+        continue;
+      }
+      workIndices.push(i);
+      baseKeys.push(baseKey);
+      wrappedKeys.push(cipher.key ?? '');
+    }
+
+    const workCount = workIndices.length;
+    const keyValues: string[] = [];
+    const keyErrors: string[] = [];
+    for (let w = 0; w < workCount; w++) {
+      keyValues.push('');
+      keyErrors.push('ok');
+    }
+    const unwrapBaseKeys: string[] = [];
+    const unwrapWrappedKeys: string[] = [];
+    const unwrapPositions: number[] = [];
+    for (let w = 0; w < workCount; w++) {
+      if (wrappedKeys[w].length > 0) {
+        unwrapBaseKeys.push(baseKeys[w]);
+        unwrapWrappedKeys.push(wrappedKeys[w]);
+        unwrapPositions.push(w);
+      }
+    }
+    if (unwrapBaseKeys.length > 0) {
+      let unwrapResult: NativeDecryptBatchResult;
+      try {
+        unwrapResult = await NativeVaultDecrypt.unwrapCipherKeys(unwrapBaseKeys, unwrapWrappedKeys);
+      } catch (error) {
+        Logger.info('Native vault key unwrap unavailable; falling back to JS decrypt');
+        return null;
+      }
+      if (unwrapResult.values.length !== unwrapBaseKeys.length ||
+        unwrapResult.errors.length !== unwrapBaseKeys.length) {
+        Logger.info('Native vault key unwrap returned invalid result; falling back to JS decrypt');
+        return null;
+      }
+      if (unwrapResult.errors.includes('native_error')) {
+        Logger.info('Native vault key unwrap failed at runtime; falling back to JS decrypt');
+        return null;
+      }
+      for (let u = 0; u < unwrapBaseKeys.length; u++) {
+        const w = unwrapPositions[u];
+        keyErrors[w] = unwrapResult.errors[u];
+        if (unwrapResult.errors[u] === 'ok') {
+          keyValues[w] = unwrapResult.values[u];
+        }
+      }
+    }
+    for (let w = 0; w < workCount; w++) {
+      if (wrappedKeys[w].length === 0) {
+        keyValues[w] = baseKeys[w];
+        keyErrors[w] = 'ok';
+      }
+    }
+
+    const nameValues: string[] = [];
+    const usernameValues: string[] = [];
+    const cardNumberValues: string[] = [];
+    const firstNameValues: string[] = [];
+    const lastNameValues: string[] = [];
+    const fieldErrors: string[] = [];
+    const hasCardNumber: boolean[] = [];
+    const hasIdentityName: boolean[] = [];
+    for (let i = 0; i < rowCount; i++) {
+      nameValues.push('');
+      usernameValues.push('');
+      cardNumberValues.push('');
+      firstNameValues.push('');
+      lastNameValues.push('');
+      fieldErrors.push('');
+      hasCardNumber.push(false);
+      hasIdentityName.push(false);
+    }
+    const jobOwners: number[] = [];
+    const jobFields: number[] = [];
+    const jobKeys: string[] = [];
+    const jobCiphertexts: string[] = [];
+    const enqueue = (owner: number, field: number, cipherKey: string, ciphertext: string): void => {
+      jobOwners.push(owner);
+      jobFields.push(field);
+      jobKeys.push(cipherKey);
+      jobCiphertexts.push(ciphertext);
+    };
+    for (let w = 0; w < workCount; w++) {
+      if (keyErrors[w] !== 'ok') {
+        continue;
+      }
+      const rowIndex = workIndices[w];
+      const cipher = ciphers[rowIndex];
+      const cipherKey = keyValues[w];
+      if (!cipherKey) {
+        keyErrors[w] = 'invalid_key';
+        continue;
+      }
+      enqueue(rowIndex, 0, cipherKey, cipher.name);
+      if (cipher.type === CipherItemType.LOGIN) {
+        const loginRow = loginsById.get(cipher.id);
+        const encUsername = loginRow?.username != null ? loginRow.username.toString() : '';
+        if (encUsername.length > 0) {
+          enqueue(rowIndex, 1, cipherKey, encUsername);
+        }
+      } else if (cipher.type === CipherItemType.CARD) {
+        const cardRow = cardsById.get(cipher.id);
+        const encCardNumber = cardRow?.number != null ? cardRow.number.toString() : '';
+        if (encCardNumber.length > 0) {
+          hasCardNumber[rowIndex] = true;
+          enqueue(rowIndex, 2, cipherKey, encCardNumber);
+        }
+      } else if (cipher.type === CipherItemType.IDENTITY) {
+        const identityRow = identitiesById.get(cipher.id);
+        const encFirstName = identityRow?.first_name != null ? identityRow.first_name.toString() : '';
+        const encLastName = identityRow?.last_name != null ? identityRow.last_name.toString() : '';
+        if (encFirstName.length > 0 || encLastName.length > 0) {
+          hasIdentityName[rowIndex] = true;
+          if (encFirstName.length > 0) {
+            enqueue(rowIndex, 3, cipherKey, encFirstName);
+          }
+          if (encLastName.length > 0) {
+            enqueue(rowIndex, 4, cipherKey, encLastName);
+          }
+        }
+      }
+    }
+
+    if (jobCiphertexts.length > 0) {
+      let fieldResult: NativeDecryptBatchResult;
+      try {
+        fieldResult = await NativeVaultDecrypt.decryptFields(jobKeys, jobCiphertexts);
+      } catch (error) {
+        Logger.info('Native vault field decrypt unavailable; falling back to JS decrypt');
+        return null;
+      }
+      if (fieldResult.values.length !== jobCiphertexts.length ||
+        fieldResult.errors.length !== jobCiphertexts.length) {
+        Logger.info('Native vault field decrypt returned invalid result; falling back to JS decrypt');
+        return null;
+      }
+      if (fieldResult.errors.includes('native_error')) {
+        Logger.info('Native vault field decrypt failed at runtime; falling back to JS decrypt');
+        return null;
+      }
+      for (let j = 0; j < jobOwners.length; j++) {
+        const owner = jobOwners[j];
+        if (fieldResult.errors[j] !== 'ok') {
+          if (fieldErrors[owner].length === 0) {
+            fieldErrors[owner] = fieldResult.errors[j];
+          }
+          continue;
+        }
+        const value = fieldResult.values[j];
+        switch (jobFields[j]) {
+          case 0:
+            nameValues[owner] = value;
+            break;
+          case 1:
+            usernameValues[owner] = value;
+            break;
+          case 2:
+            cardNumberValues[owner] = value;
+            break;
+          case 3:
+            firstNameValues[owner] = value;
+            break;
+          case 4:
+            lastNameValues[owner] = value;
+            break;
+          default:
+            break;
+        }
+      }
+    }
+
+    // 全部原生结果就绪后再更新诊断计数，保证失败回退不会重复累计。
+    for (let i = 0; i < ciphers.length; i++) {
+      VaultDiagnostics.recordCipherInput(counts, ciphers[i]);
+    }
+    for (const rowIndex of missingBaseRows) {
+      this.markCipherDecryptionFailed(ciphers[rowIndex]);
+    }
+    for (let w = 0; w < workCount; w++) {
+      const rowIndex = workIndices[w];
+      const cipher = ciphers[rowIndex];
+      if (keyErrors[w] !== 'ok') {
+        VaultDiagnostics.recordCipherFailure(counts, cipher, 'item_wrap',
+          NativeVaultDecrypt.toError(keyErrors[w], true));
+        this.markCipherDecryptionFailed(cipher);
+        continue;
+      }
+      if (fieldErrors[rowIndex].length > 0) {
+        VaultDiagnostics.recordCipherFailure(counts, cipher, 'fields',
+          NativeVaultDecrypt.toError(fieldErrors[rowIndex], false));
+        this.markCipherDecryptionFailed(cipher);
+        continue;
+      }
+      cipher.name = nameValues[rowIndex];
+      if (cipher.type === CipherItemType.LOGIN) {
+        cipher.subtitle = usernameValues[rowIndex];
+      } else if (cipher.type === CipherItemType.CARD) {
+        if (hasCardNumber[rowIndex]) {
+          const cardNumber = cardNumberValues[rowIndex];
+          cipher.cardNumber = cardNumber;
+          if (cipher.viewPassword !== false && cardNumber.length > 0) {
+            cipher.subtitle = cardNumber.length > 4 ? '*' + cardNumber.slice(-4) : cardNumber;
+          }
+        }
+      } else if (cipher.type === CipherItemType.IDENTITY) {
+        if (hasIdentityName[rowIndex]) {
+          const firstName = firstNameValues[rowIndex];
+          const lastName = lastNameValues[rowIndex];
+          cipher.identityFirstName = firstName;
+          cipher.identityLastName = lastName;
+          cipher.subtitle = LocaleUtil.formatIdentityName(firstName, lastName);
+        }
+      }
+      if (!cipher.subtitle) {
+        cipher.displaySubtitleKind = this.getTypeSubtitleKind(cipher.type);
+      }
+    }
+    return ciphers;
+  }
+
+  /** 创建仅含元数据的列表对象，实际明文字段由 ETS 或原生解密路径填入。 */
+  private createListCipherBase(cipherData: relationalStore.ValuesBucket,
+    keyData: relationalStore.ValuesBucket | undefined, loginData: relationalStore.ValuesBucket | undefined,
+    accessRows: Map<string, relationalStore.ValuesBucket>): Cipher {
+    const rawRevisionDate = cipherData.revision_date as string;
+    const cipherId = cipherData.id as string;
+    const cipher: Cipher = {
+      id: cipherId,
+      type: cipherData.type as CipherItemType,
+      name: cipherData.name as string,
+      favorite: (cipherData.favorite as number) === 1,
+      edit: (cipherData.edit as number) === 1,
+      folderId: cipherData.folder_id as string || null,
+      organizationId: cipherData.organization_id as string || null,
+      creationDate: cipherData.creation_date as string,
+      revisionDate: rawRevisionDate,
+      lastKnownRevisionDate: rawRevisionDate,
+      deletedDate: cipherData.deleted_date as string || null,
+      // 列表不解密备注，详情和导出按需从主表解密。
+      notes: null,
+      key: keyData ? keyData.encrypted_key as string : null,
+      encryptedFor: keyData ? keyData.encrypted_for as string || null : null,
+      reprompt: cipherData.reprompt as number,
+      login: null,
+      identity: null,
+      secureNote: null,
+      card: null
+    };
+    VaultOrganizationRepository.applyAccess(cipher, accessRows.get(cipherId));
+    // 详情可以显示受限提示，是否可读取验证码仍由 viewPassword 决定。
+    cipher.hasTotp = cipher.type === CipherItemType.LOGIN &&
+      loginData?.totp !== null && loginData?.totp !== undefined && loginData.totp.toString().length > 0;
+    cipher.displayNameKind = CipherDisplayNameKind.USER_VALUE;
+    cipher.displaySubtitleKind = CipherDisplaySubtitleKind.USER_VALUE;
+    return cipher;
+  }
+
+  /** 解密失败时清除明文字段并降低权限，文案交界面按当前语言解析。 */
+  private markCipherDecryptionFailed(cipher: Cipher): void {
+    cipher.name = '';
+    cipher.subtitle = '';
+    cipher.displayNameKind = CipherDisplayNameKind.DECRYPTION_FAILED;
+    cipher.displaySubtitleKind = CipherDisplaySubtitleKind.DECRYPTION_FAILED;
+    cipher.notes = null;
+    cipher.edit = false;
+    if (cipher.organizationId) {
+      cipher.permissions = { delete: false, restore: false };
+    }
   }
 
   private async buildCipherFromData(cipherData: relationalStore.ValuesBucket,
@@ -1296,66 +1603,28 @@ export class VaultViewModel {
     identitiesById: Map<string, relationalStore.ValuesBucket>, counts: VaultLoadCounts,
     symmetricKey: string, organizationKeys: Map<string, string>,
     accessRows: Map<string, relationalStore.ValuesBucket>): Promise<Cipher> {
-      const rawRevisionDate = cipherData.revision_date as string;
-      const cipherId = cipherData.id as string;
-      const keyData = cipherKeysById.get(cipherId);
-      const loginData = loginsById.get(cipherId);
-      const cipher: Cipher = {
-        id: cipherId,
-        type: cipherData.type as CipherItemType,
-        name: cipherData.name as string,
-        favorite: (cipherData.favorite as number) === 1,
-        edit: (cipherData.edit as number) === 1,
-        folderId: cipherData.folder_id as string || null,
-        organizationId: cipherData.organization_id as string || null,
-        creationDate: cipherData.creation_date as string,
-        revisionDate: rawRevisionDate,
-        lastKnownRevisionDate: rawRevisionDate,
-        deletedDate: cipherData.deleted_date as string || null,
-        // 列表不解密备注，详情和导出按需从主表解密。
-        notes: null,
-        key: keyData ? keyData.encrypted_key as string : null,
-        encryptedFor: keyData ? keyData.encrypted_for as string || null : null,
-        reprompt: cipherData.reprompt as number,
-        login: null,
-        identity: null,
-        secureNote: null,
-        card: null
-      };
-      VaultOrganizationRepository.applyAccess(cipher, accessRows.get(cipherId));
-      // 详情可以显示受限提示，是否可读取验证码仍由 viewPassword 决定。
-      cipher.hasTotp = cipher.type === CipherItemType.LOGIN &&
-        loginData?.totp !== null && loginData?.totp !== undefined && loginData.totp.toString().length > 0;
-      cipher.displayNameKind = CipherDisplayNameKind.USER_VALUE;
-      cipher.displaySubtitleKind = CipherDisplaySubtitleKind.USER_VALUE;
-      VaultDiagnostics.recordCipherInput(counts, cipher);
-      const baseKey = cipher.organizationId ? organizationKeys.get(cipher.organizationId) : symmetricKey;
-      if (baseKey) {
-        let decryptPhase = 'item_wrap';
-        try {
-          const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
-          decryptPhase = 'fields';
-          cipher.name = await CryptoUtil.decryptField(cipher.name, cipherKey);
-          cipher.subtitle = await this.getSubtitle(cipher, cipherKey, loginsById, cardsById, identitiesById);
-          if (!cipher.subtitle) {
-            cipher.displaySubtitleKind = this.getTypeSubtitleKind(cipher.type);
-          }
-          return cipher;
-        } catch (error) {
-          VaultDiagnostics.recordCipherFailure(counts, cipher, decryptPhase, error as Object);
+    const cipherId = cipherData.id as string;
+    const cipher = this.createListCipherBase(cipherData, cipherKeysById.get(cipherId),
+      loginsById.get(cipherId), accessRows);
+    VaultDiagnostics.recordCipherInput(counts, cipher);
+    const baseKey = cipher.organizationId ? organizationKeys.get(cipher.organizationId) : symmetricKey;
+    if (baseKey) {
+      let decryptPhase = 'item_wrap';
+      try {
+        const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
+        decryptPhase = 'fields';
+        cipher.name = await CryptoUtil.decryptField(cipher.name, cipherKey);
+        cipher.subtitle = await this.getSubtitle(cipher, cipherKey, loginsById, cardsById, identitiesById);
+        if (!cipher.subtitle) {
+          cipher.displaySubtitleKind = this.getTypeSubtitleKind(cipher.type);
         }
+        return cipher;
+      } catch (error) {
+        VaultDiagnostics.recordCipherFailure(counts, cipher, decryptPhase, error as Object);
       }
-      cipher.name = '';
-      cipher.subtitle = '';
-      // 解密失败文案由 UI 按当前语言解析，不能写回为用户字段
-      cipher.displayNameKind = CipherDisplayNameKind.DECRYPTION_FAILED;
-      cipher.displaySubtitleKind = CipherDisplaySubtitleKind.DECRYPTION_FAILED;
-      cipher.notes = null;
-      cipher.edit = false;
-      if (cipher.organizationId) {
-        cipher.permissions = { delete: false, restore: false };
-      }
-      return cipher;
+    }
+    this.markCipherDecryptionFailed(cipher);
+    return cipher;
   }
 
   private buildRowsByCipherId(rows: relationalStore.ValuesBucket[]): Map<string, relationalStore.ValuesBucket> {
