@@ -13,8 +13,10 @@ import zipfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--architecture', choices=('arm64', 'x64'), required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    expected_abi = {'arm64': 'arm64-v8a', 'x64': 'x86_64'}[args.architecture]
     hap = Path('entry/build/default/outputs/default/entry-default-unsigned.hap')
     with zipfile.ZipFile(hap) as archive:
         if archive.testzip() is not None:
@@ -24,6 +26,15 @@ def main():
             raise SystemExit('Expected a release HAP with debug=false')
         if app.get('bundleName') != 'com.dreamist.homowarden_oh':
             raise SystemExit('Expected the OpenHarmony application bundle')
+        packaged_abis = sorted({
+            match.group(1)
+            for member in archive.namelist()
+            if (match := re.match(r'^libs/([^/]+)/[^/]+\.so$', member))
+        })
+        if packaged_abis != [expected_abi]:
+            raise SystemExit(
+                f"Expected only {expected_abi} native libraries, found {packaged_abis or 'none'}"
+            )
         version = app['versionName']
         if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?', version):
             raise SystemExit('Unsupported versionName')
@@ -45,19 +56,16 @@ def main():
             raise SystemExit('Unexpected signing block or data before the ZIP central directory')
 
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-    name = f'Homowarden-OpenHarmony-{version}-{commit[:7]}-release-unsigned.hap'
+    name = f'Homowarden-OpenHarmony-{version}-{commit[:7]}-{args.architecture}-release-unsigned.hap'
     args.output.mkdir(parents=True, exist_ok=True)
     target = args.output / name
     shutil.copyfile(hap, target)
     checksum = hashlib.sha256(target.read_bytes()).hexdigest()
     target.with_suffix('.hap.sha256').write_text(checksum + '  ' + name + '\n', encoding='ascii')
     print(json.dumps({'version': version, 'file': name, 'sha256': checksum, 'bytes': target.stat().st_size}))
-    if os.environ.get('GITHUB_OUTPUT'):
-        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-            output.write('version=' + version + '\n')
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-            summary.write(f'OpenHarmony {version}: release, unsigned, `{commit}`.\n\nSHA256: `{checksum}`\n')
+            summary.write(f'OpenHarmony {version} {args.architecture}: release, unsigned, `{commit}`.\n\nSHA256: `{checksum}`\n')
 
 
 if __name__ == '__main__':
