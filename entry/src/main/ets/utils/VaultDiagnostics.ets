@@ -41,6 +41,8 @@ interface VaultStageEvent {
   stage: string;
   durationMs: number;
   itemCount?: number;
+  /** 缓存未命中等阶段事件的稳定原因码，不包含凭据或用户数据。 */
+  reason?: string;
 }
 
 /** 只输出经过筛选的诊断字段，避免原始异常或凭据进入导出日志。 */
@@ -251,8 +253,9 @@ export class VaultDiagnostics {
     Logger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
   }
 
-  /** 阶段一结束就记录，不等整次同步或解密完成。只写耗时和数量。 */
-  static logStage(operationId: string, source: string, stage: string, durationMs: number, itemCount: number = -1): void {
+  /** 阶段一结束就记录，不等整次同步或解密完成。只写耗时、数量和稳定原因码。 */
+  static logStage(operationId: string, source: string, stage: string, durationMs: number, itemCount: number = -1,
+    reason: string = ''): void {
     const event: VaultStageEvent = {
       eventType: 'vault_stage',
       schemaVersion: 1,
@@ -263,6 +266,9 @@ export class VaultDiagnostics {
     };
     if (itemCount >= 0) {
       event.itemCount = itemCount;
+    }
+    if (reason.length > 0) {
+      event.reason = reason;
     }
     Logger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
   }

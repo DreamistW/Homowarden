@@ -375,7 +375,7 @@ struct VaultContent {
     VaultDiagnostics.logStage(operationId, 'initial_mount', 'render_list', renderMs, this.displayCount);
   }
 
-  /** 先读取本地快照，仅由当前列表发布结果并安排后续同步。 */
+  /** 先尝试当前会话的内存缓存，未命中或缓存过期时再读取本地快照并安排后续同步。 */
   private async loadCiphersWithBackgroundSync(session: number): Promise<void> {
     const revision = this.syncResultRevision;
     const isCurrent = (): boolean => this.isMounted && session === VaultViewModel.getSessionRevision() &&
@@ -384,13 +384,19 @@ struct VaultContent {
       if (!isCurrent()) {
         return;
       }
-      const localResult = await this.viewModel.loadCiphers(false, 'initial_mount', false, isCurrent);
+      const restoredFromCache = await this.viewModel.restoreCachedList(isCurrent);
       if (!isCurrent()) {
         return;
       }
-      if (!localResult && this.viewModel.lastError &&
-        (this.viewModel.lastError as Error).message !== 'vault_cache_unavailable') {
-        AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError, $r('app.string.error_load_failed'));
+      if (!restoredFromCache) {
+        const localResult = await this.viewModel.loadCiphers(false, 'initial_mount', false, isCurrent);
+        if (!isCurrent()) {
+          return;
+        }
+        if (!localResult && this.viewModel.lastError &&
+          (this.viewModel.lastError as Error).message !== 'vault_cache_unavailable') {
+          AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError, $r('app.string.error_load_failed'));
+        }
       }
 
       this.applyCurrentFilter(true);

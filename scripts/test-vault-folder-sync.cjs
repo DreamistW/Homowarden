@@ -34,7 +34,7 @@ function fixture() {
   let commits = 0;
   const database = {
     async createTable() {},
-    async queryAllData(table) { return tables.get(table) || []; },
+    async queryAllData(table) { return tables.get(table === 'cipher_logins' ? 'logins' : table) || []; },
     async queryAllRowsSync() { return []; },
     async beginTransaction() {
       backup = structuredClone([...tables]); oldMetadata = metadata.value; oldCheckpoint = checkpoint;
@@ -132,7 +132,7 @@ function fixture() {
     '../localization/AppText': { AppText: class { constructor(key) { this.key = key; } },
       AppTextKey: { LOGIN_FAILED: 'login_failed', LOAD_FAILED: 'load_failed' } },
     '../localization/LocaleUtil': { LocaleUtil: { getLanguage: () => 'en', formatIdentityName: () => '' } },
-    '../utils/AutoLockUtil': { AutoLockUtil: { recordActivity() {} } },
+    '../utils/AutoLockUtil': { AutoLockUtil: { recordActivity() {}, hasTimedOut: () => false } },
     '../utils/BackgroundErrorStore': { BackgroundErrorStore: { clearAll() {} } },
     '../utils/LoginErrorUtil': { LoginErrorUtil: { classify: () => 'load_failed' } },
     './DatabaseUtil': null, './CryptoUtil': null
@@ -367,16 +367,26 @@ test('上次检查时间只随成功远端检查前移，本地读取不刷新�
   try {
     const f = fixture();
     f.vault.constructor.beginSession();
+    const assertCachedCheckTime = async expected => {
+      const remounted = new f.vault.constructor();
+      assert.equal(await remounted.restoreCachedList(), true);
+      assert.equal(remounted.lastCheckedAt, expected);
+    };
     f.setResponse({ ciphers: [personalCipher('checked')], folders: [] });
     assert.equal(await f.vault.loadCiphers(true, 'manual'), true);
     assert.equal(f.vault.lastSuccessfulSyncAt, 1000);
     assert.equal(f.vault.lastCheckedAt, 1000);
+    await assertCachedCheckTime(1000);
 
     now = 2000;
     assert.equal(await f.vault.loadCiphers(true, 'manual'), true);
     assert.equal(f.vault.lastSyncUnchanged, true);
     assert.equal(f.vault.lastCheckedAt, 2000);
     assert.equal(f.metadata.value.lastSuccessfulSyncAt, 1000);
+    await assertCachedCheckTime(2000);
+    const locallyReloaded = new f.vault.constructor();
+    assert.equal(await locallyReloaded.loadCiphers(false, 'initial_mount'), true);
+    await assertCachedCheckTime(2000);
 
     now = 2500;
     f.setAccountRevisionDate(101);
@@ -385,6 +395,7 @@ test('上次检查时间只随成功远端检查前移，本地读取不刷新�
     assert.equal(f.vault.lastSyncUnchanged, true);
     assert.equal(f.vault.lastCheckedAt, 2500);
     assert.equal(f.metadata.value.lastSuccessfulSyncAt, 1000);
+    await assertCachedCheckTime(2500);
 
     now = 3000;
     f.setAccountRevisionDate(102);
@@ -392,12 +403,14 @@ test('上次检查时间只随成功远端检查前移，本地读取不刷新�
     assert.equal(await f.vault.loadCiphers(true, 'manual'), true);
     assert.equal(f.vault.lastCheckedAt, 3000);
     assert.equal(f.metadata.value.lastSuccessfulSyncAt, 3000);
+    await assertCachedCheckTime(3000);
 
     now = 4000;
     f.setAccountRevisionDate(103);
     f.setResponse({ ciphers: [personalCipher('broken', 'bad-mac')], folders: [] });
     assert.equal(await f.vault.loadCiphers(true, 'manual'), false);
     assert.equal(f.vault.lastCheckedAt, 3000);
+    await assertCachedCheckTime(3000);
 
     now = 5000;
     assert.equal(await f.vault.loadCiphers(false, 'local_read'), true);
@@ -411,6 +424,45 @@ test('上次检查时间只随成功远端检查前移，本地读取不刷新�
   } finally {
     Date.now = originalNow;
   }
+});
+
+test('导出补读的明文详情不会进入缓存，缓存条目也不会被界面修改', async () => {
+  const f = fixture();
+  f.vault.constructor.beginSession();
+  const input = personalCipher('cache-projection');
+  input.login.totp = 'enc:synthetic-totp';
+  f.metadata.value = { owner: f.session.owner, lastSuccessfulSyncAt: 2000 };
+  await f.database.saveCipherToDatabase(input);
+  const exported = new f.vault.constructor();
+  assert.equal(await exported.loadCiphers(false, 'export'), true);
+  assert.equal(await f.vault.restoreCachedList(), false);
+  assert.equal(await f.vault.loadCiphers(false, 'initial_mount'), true);
+  assert.equal(f.vault.lastCheckedAt, 2000);
+
+  const details = new (f.load('viewmodel/CipherDetailViewModel').CipherDetailViewModel)();
+  details.symmetricKey = exported.symmetricKey;
+  await details.prepareBatchRead();
+  const exportItem = await details.getCipherDetail(exported.allCiphers[0]);
+  assert.equal(exportItem.notes, 'note');
+  assert.equal(exportItem.login.password, 'secret');
+  assert.equal(exportItem.login.totp, 'synthetic-totp');
+
+  const sourceItem = f.vault.allCiphers[0];
+  sourceItem.name = 'changed by list owner';
+  const remounted = new f.vault.constructor();
+  assert.equal(await remounted.restoreCachedList(), true);
+  assert.equal(remounted.lastCheckedAt, 2000);
+  const restoredItem = remounted.allCiphers[0];
+  assert.equal(restoredItem.name, input.id);
+  assert.equal(restoredItem.notes, null);
+  assert.equal(restoredItem.login, null);
+  assert.equal(restoredItem.hasTotp, true);
+  assert.equal(restoredItem.key, input.key);
+  restoredItem.name = 'changed after restore';
+  restoredItem.login = exportItem.login;
+  assert.equal(await remounted.restoreCachedList(), true);
+  assert.equal(remounted.allCiphers[0].name, input.id);
+  assert.equal(remounted.allCiphers[0].login, null);
 });
 
 test('版本变化只解密增改项，删除缺失项并复用未变对象；revision null 仍拉取和比较', async () => {
