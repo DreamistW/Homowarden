@@ -479,7 +479,7 @@
     },
     {
       "name": "vault_force_full_sync",
-      "value": "强制完整同步密码库"
+      "value": "立即同步密码库"
     },
     {
       "name": "vault_filter_all",
