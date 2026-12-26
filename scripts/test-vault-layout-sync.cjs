@@ -10,16 +10,20 @@ const ts = require(process.env.HOMOWARDEN_TYPESCRIPT || path.join(sdkRoot,
   'sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript'));
 const root = path.resolve(__dirname, '../entry/src/main/ets');
 const pagePath = path.join(root, 'pages/VaultPage.ets');
+const totpPagePath = path.join(root, 'pages/TotpListPage.ets');
 
 function source() {
   return fs.readFileSync(pagePath, 'utf8').replace(/\r\n/g, '\n');
 }
 
 function method(owner, name, globals = {}) {
-  const text = source();
-  const ownerStart = owner === 'VaultPage' ? text.lastIndexOf('export struct VaultPage') : text.indexOf('struct VaultContent');
+  const filename = owner === 'TotpListPage' ? totpPagePath : pagePath;
+  const text = owner === 'TotpListPage' ? fs.readFileSync(filename, 'utf8').replace(/\r\n/g, '\n') : source();
+  const ownerStart = owner === 'VaultPage' ? text.lastIndexOf('export struct VaultPage') :
+    owner === 'TotpListPage' ? text.indexOf('export struct TotpListPage') : text.indexOf('struct VaultContent');
   assert.notEqual(ownerStart, -1, `${owner} declaration not found`);
-  const nextOwner = owner === 'VaultPage' ? text.length : text.indexOf('export struct VaultPage', ownerStart);
+  const nextOwner = owner === 'VaultPage' || owner === 'TotpListPage' ? text.length :
+    text.indexOf('export struct VaultPage', ownerStart);
   const ownerText = text.slice(ownerStart, nextOwner < 0 ? text.length : nextOwner);
   const expression = new RegExp(`^  (?:private )?(?:async )?${name}\\([^\\n]*\\)[^\\n]*\\{[\\s\\S]*?^  }`, 'm');
   const match = ownerText.match(expression);
@@ -29,7 +33,7 @@ function method(owner, name, globals = {}) {
     target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS
   } }).outputText;
   const context = { exports: {}, ...globals };
-  vm.runInNewContext(output, context, { filename: pagePath });
+  vm.runInNewContext(output, context, { filename });
   return new context.exports.Subject();
 }
 
@@ -148,6 +152,128 @@ test('parent sync guards local edits, session loss, force full, and repeated req
   parent.needRelogin = true;
   await parent.startVaultSync('manual');
   assert.equal(forcedSource, 'force_full');
+});
+
+test('vault navigation double tap scrolls once and resets after other navigation', () => {
+  const page = source();
+  assert.match(page, /\.onTabBarClick\(\(index: number\) => \{ this\.handleMainNavigationClick\(this\.getTabByIndex\(index\)\); \}\)/);
+  assert.match(page, /private selectTab\(tab: MainTab\): void \{\s*this\.handleMainNavigationClick\(tab\);/);
+  assert.match(page, /scrollToTopRevision: this\.vaultScrollToTopRevision/);
+  assert.match(page, /const MAIN_NAVIGATION_DOUBLE_TAP_WINDOW_MS = 350/);
+  assert.match(page, /aboutToDisappear\(\): void \{[\s\S]{0,80}this\.resetMainNavigationTap\(\)/);
+  assert.match(page, /private handleSplitViewChange\(\): void \{[\s\S]{0,130}this\.resetMainNavigationTap\(\)/);
+  assert.match(page, /private clearLoadedVaultList\(\): void \{\s*this\.resetMainNavigationTap\(\)/);
+  assert.match(page, /this\.resetMainNavigationTap\(\);\s*if \(tab === MainTab\.VAULT\)/);
+
+  const clickNavigation = (selectedTab = 0) => {
+    let now = 1000;
+    class TestDate extends Date {
+      static now() { return now; }
+    }
+    const click = method('VaultPage', 'handleMainNavigationClick', {
+      MainTab: { VAULT: 0, TOTP: 1 }, Date: TestDate,
+      MAIN_NAVIGATION_DOUBLE_TAP_WINDOW_MS: 350
+    });
+    click.resetMainNavigationTap = method('VaultPage', 'resetMainNavigationTap').resetMainNavigationTap;
+    Object.assign(click, {
+      selectedMainTab: selectedTab,
+      lastMainNavigationTapAt: 0,
+      lastMainNavigationTapTab: selectedTab,
+      vaultScrollToTopRevision: 0,
+      totpScrollToTopRevision: 0
+    });
+    return { click, setTime(value) { now = value; } };
+  };
+
+  const quick = clickNavigation();
+  quick.click.handleMainNavigationClick(0);
+  assert.equal(quick.click.vaultScrollToTopRevision, 0, 'one tap leaves the list position unchanged');
+  quick.setTime(1200);
+  quick.click.handleMainNavigationClick(0);
+  assert.equal(quick.click.vaultScrollToTopRevision, 1, 'a second tap returns to the top once');
+  quick.setTime(1300);
+  quick.click.handleMainNavigationClick(0);
+  assert.equal(quick.click.vaultScrollToTopRevision, 1, 'a third tap does not trigger a second scroll');
+
+  const slow = clickNavigation();
+  slow.click.handleMainNavigationClick(0);
+  slow.setTime(1400);
+  slow.click.handleMainNavigationClick(0);
+  assert.equal(slow.click.vaultScrollToTopRevision, 0, 'slow taps do not trigger a scroll');
+
+  const otherTab = clickNavigation();
+  otherTab.click.handleMainNavigationClick(0);
+  otherTab.setTime(1100);
+  otherTab.click.handleMainNavigationClick(1);
+  otherTab.click.selectedMainTab = 1;
+  otherTab.setTime(1200);
+  otherTab.click.selectedMainTab = 0;
+  otherTab.click.handleMainNavigationClick(0);
+  assert.equal(otherTab.click.vaultScrollToTopRevision, 0, 'switching tabs clears the first tap');
+
+  const totp = clickNavigation(1);
+  totp.click.handleMainNavigationClick(1);
+  assert.equal(totp.click.totpScrollToTopRevision, 0, 'one TOTP tap leaves its list position unchanged');
+  totp.setTime(1200);
+  totp.click.handleMainNavigationClick(1);
+  assert.equal(totp.click.totpScrollToTopRevision, 1, 'a second selected TOTP tap requests one scroll');
+  assert.equal(totp.click.vaultScrollToTopRevision, 0, 'TOTP navigation does not scroll the vault list');
+});
+
+test('vault list scrolls to the top only when it is mounted and populated', () => {
+  const page = source();
+  assert.match(page, /@Prop @Watch\('handleScrollToTop'\) scrollToTopRevision: number = 0/);
+  const scrollToTop = method('VaultContent', 'handleScrollToTop');
+  scrollToTop.scrollListToTop = method('VaultContent', 'scrollListToTop').scrollListToTop;
+  const scrollCalls = [];
+  Object.assign(scrollToTop, {
+    isMounted: true,
+    isInitialLoading: false,
+    displayCount: 5,
+    listScroller: { scrollToIndex: (index, animated) => scrollCalls.push([index, animated]) }
+  });
+  scrollToTop.handleScrollToTop();
+  assert.deepEqual(scrollCalls, [[0, true]], 'the populated list scrolls smoothly to its first item');
+  scrollToTop.scrollListToTop();
+  assert.deepEqual(scrollCalls[1], [0, false], 'existing search-driven scrolls stay immediate');
+  scrollToTop.displayCount = 0;
+  scrollToTop.handleScrollToTop();
+  scrollToTop.displayCount = 5;
+  scrollToTop.isInitialLoading = true;
+  scrollToTop.handleScrollToTop();
+  scrollToTop.isInitialLoading = false;
+  scrollToTop.isMounted = false;
+  scrollToTop.handleScrollToTop();
+  assert.equal(scrollCalls.length, 2, 'empty, initial-loading, and unmounted lists do nothing');
+});
+
+test('TOTP navigation revision scrolls only the active loaded list with results', () => {
+  const page = source();
+  const totpPage = fs.readFileSync(totpPagePath, 'utf8').replace(/\r\n/g, '\n');
+  assert.match(page, /scrollToTopRevision: this\.totpScrollToTopRevision/);
+  assert.match(page, /this\.totpScrollToTopRevision\+\+/);
+  assert.match(totpPage, /@Prop @Watch\('handleScrollToTop'\) scrollToTopRevision: number = 0/);
+  assert.match(totpPage, /List\(\{ space: 12, scroller: this\.listScroller \}\)/);
+
+  const scrollToTop = method('TotpListPage', 'handleScrollToTop');
+  const scrollCalls = [];
+  Object.assign(scrollToTop, {
+    isActive: true,
+    isLoading: false,
+    displayCiphers: [{ id: 'totp-a' }],
+    listScroller: { scrollToIndex: (index, animated) => scrollCalls.push([index, animated]) }
+  });
+  scrollToTop.handleScrollToTop();
+  assert.deepEqual(scrollCalls, [[0, true]], 'an active populated TOTP list scrolls smoothly to its first item');
+  scrollToTop.isLoading = true;
+  scrollToTop.handleScrollToTop();
+  scrollToTop.isLoading = false;
+  scrollToTop.isActive = false;
+  scrollToTop.handleScrollToTop();
+  scrollToTop.isActive = true;
+  scrollToTop.displayCiphers = [];
+  scrollToTop.handleScrollToTop();
+  assert.equal(scrollCalls.length, 1, 'loading, inactive, and empty TOTP lists do nothing');
 });
 
 test('sync controls are wired in both settings layouts and the obsolete list menu is gone', () => {

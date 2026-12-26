@@ -56,6 +56,8 @@ import { VaultListDataSource } from '../utils/VaultListDataSource';
 import { VaultDiagnostics } from '../utils/VaultDiagnostics';
 
 const COMPACT_TAB_CONTENT_INSET = 104;
+// 两次有效导航点击在 350 毫秒内视为双击。
+const MAIN_NAVIGATION_DOUBLE_TAP_WINDOW_MS = 350;
 // 列表末行需要能滚到悬浮新增按钮上方。
 const VAULT_ADD_BUTTON_INSET = 74;
 /** 分栏为新建按钮及底部边距预留 74 vp；PC 额外预留刷新按钮的 66 vp。 */
@@ -87,6 +89,7 @@ struct VaultContent {
   @Prop bottomContentInset: number = 0;
   @Prop splitLayout: boolean = false;
   @Prop quietInitialLoad: boolean = false;
+  @Prop @Watch('handleScrollToTop') scrollToTopRevision: number = 0;
   @Prop currentDetailId: string = '';
   onVaultDataChanged: (model: VaultViewModel, synced: boolean) => void = () => {};
   // 布局交接或已有请求时复用当前同步，普通重新进入只需检查服务器版本。
@@ -342,9 +345,17 @@ struct VaultContent {
     }
   }
 
-  /** 搜索结果变化后回到首项。 */
-  private scrollListToTop(): void {
-    this.listScroller.scrollToIndex(0, false);
+  /** 搜索或导航操作需要时回到列表首项。 */
+  private scrollListToTop(animated: boolean = false): void {
+    this.listScroller.scrollToIndex(0, animated);
+  }
+
+  /** 密码库导航双击时将当前列表平滑回到首项。 */
+  private handleScrollToTop(): void {
+    if (!this.isMounted || this.isInitialLoading || this.displayCount === 0) {
+      return;
+    }
+    this.scrollListToTop(true);
   }
 
   /** 搜索、状态、类型或归属筛选时只展示命中结果。 */
@@ -1047,11 +1058,15 @@ export struct VaultPage {
   @State vaultDataRevision: number = 0;
   @State vaultActivationRevision: number = 0;
   @State private syncResultRevision: number = 0;
+  @State private vaultScrollToTopRevision: number = 0;
+  @State private totpScrollToTopRevision: number = 0;
   @State private isLoading: boolean = false;
   @State private fullSyncBusy: boolean = false;
   private syncTicket: number = 0;
   private syncChange: number = -1;
   private syncSession: number = -1;
+  private lastMainNavigationTapAt: number = 0;
+  private lastMainNavigationTapTab: MainTab = MainTab.VAULT;
   private isMounted: boolean = false;
   private reloginSession: number = -1;
   @State private needRelogin: boolean = false;
@@ -1143,6 +1158,7 @@ export struct VaultPage {
 
   aboutToDisappear(): void {
     this.isMounted = false;
+    this.resetMainNavigationTap();
     this.syncTicket++;
     this.syncChange = -1;
     this.reloginDialogController.close();
@@ -1186,6 +1202,9 @@ export struct VaultPage {
   /** 单栏交给 Tabs 横滑；分栏只对本次内容替换做交叉淡化，不排队延迟导航。 */
   private switchTabContent(tab: MainTab): void {
     this.vaultRecentOpen = false;
+    if (this.selectedMainTab !== tab) {
+      this.resetMainNavigationTap();
+    }
     if (this.activeSplitView) {
       this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
         this.selectedMainTab = tab;
@@ -1196,6 +1215,7 @@ export struct VaultPage {
   }
 
   private selectTab(tab: MainTab): void {
+    this.handleMainNavigationClick(tab);
     if (this.selectedMainTab === tab) {
       return;
     }
@@ -1210,6 +1230,33 @@ export struct VaultPage {
       return;
     }
     this.switchTabContent(tab);
+  }
+
+  /** 连续双击当前密码库或 TOTP 导航项时分别通知对应列表回顶。 */
+  private handleMainNavigationClick(tab: MainTab): void {
+    if ((tab !== MainTab.VAULT && tab !== MainTab.TOTP) || this.selectedMainTab !== tab) {
+      this.resetMainNavigationTap();
+      return;
+    }
+    const now = Date.now();
+    const elapsed = now - this.lastMainNavigationTapAt;
+    if (this.lastMainNavigationTapAt > 0 && this.lastMainNavigationTapTab === tab &&
+      elapsed >= 0 && elapsed <= MAIN_NAVIGATION_DOUBLE_TAP_WINDOW_MS) {
+      this.resetMainNavigationTap();
+      if (tab === MainTab.VAULT) {
+        this.vaultScrollToTopRevision++;
+      } else {
+        this.totpScrollToTopRevision++;
+      }
+      return;
+    }
+    this.lastMainNavigationTapAt = now;
+    this.lastMainNavigationTapTab = tab;
+  }
+
+  /** 页面或布局切换后丢弃未完成的双击计时。 */
+  private resetMainNavigationTap(): void {
+    this.lastMainNavigationTapAt = 0;
   }
 
   private getTabByIndex(index: number): MainTab {
@@ -1453,6 +1500,7 @@ export struct VaultPage {
 
   /** 锁定和换号时不保留列表快照。 */
   private clearLoadedVaultList(): void {
+    this.resetMainNavigationTap();
     this.syncTicket++;
     this.syncChange = -1;
     this.isLoading = false;
@@ -1490,6 +1538,7 @@ export struct VaultPage {
     if (this.isSplitView === this.activeSplitView) {
       return;
     }
+    this.resetMainNavigationTap();
     // 尺寸变化不弹出离开确认；不能安全迁移时，等详情页处理完当前操作再切换。
     // 注意：断点变化源自 Index.onAreaChange（处于渲染流水线中），同步改 @State 会被
     // 判为 "changed during render" 而丢弃，故延迟到当前帧结束后执行
@@ -1582,6 +1631,7 @@ export struct VaultPage {
       bottomContentInset: bottomContentInset,
       splitLayout: this.activeSplitView,
       quietInitialLoad: this.vaultDataSession === VaultViewModel.getSessionRevision(),
+      scrollToTopRevision: this.vaultScrollToTopRevision,
       currentDetailId: this.currentDetailId,
       activationRevision: this.vaultActivationRevision,
       isLoading: this.isLoading,
@@ -1656,6 +1706,7 @@ export struct VaultPage {
       symmetricKey: this.sharedSymmetricKey,
       isActive: this.selectedMainTab === MainTab.TOTP,
       dataRevision: this.vaultDataRevision,
+      scrollToTopRevision: this.totpScrollToTopRevision,
       onNavigateToDetail: (params: CipherDetailParams) => {
         this.navigateToCipherDetail(params);
       }
@@ -1875,9 +1926,14 @@ export struct VaultPage {
       .barHeight(72)
       .barBackgroundColor($r('app.color.menu_background_color'))
       .scrollable(true)
+      .onTabBarClick((index: number) => { this.handleMainNavigationClick(this.getTabByIndex(index)); })
       .onChange((index: number) => {
         this.vaultRecentOpen = false;
-        this.selectedMainTab = this.getTabByIndex(index);
+        const tab = this.getTabByIndex(index);
+        if (this.selectedMainTab !== tab) {
+          this.resetMainNavigationTap();
+        }
+        this.selectedMainTab = tab;
       })
       .width('100%')
       .height('100%')
