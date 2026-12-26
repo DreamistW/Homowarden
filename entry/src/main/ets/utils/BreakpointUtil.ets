@@ -24,6 +24,8 @@ export enum Orientation {
 export class BreakpointUtil {
   private static lastState: string = '';
   private static viewportWidth: number = 0;
+  /** 已启动的页面在首次布局完成前等待断点，避免按错误的单栏布局挂载列表。 */
+  private static viewportWaiters: Array<() => void> = [];
 
   static initialize(): void {
     // 必须先创建全局状态，页面的 @StorageLink 才能稳定订阅
@@ -37,6 +39,45 @@ export class BreakpointUtil {
   static dispose(): void {
     BreakpointUtil.lastState = '';
     BreakpointUtil.viewportWidth = 0;
+    BreakpointUtil.resolveViewportWaiters();
+  }
+
+  /** 等待首次窗口尺寸落定；超时后继续，避免布局事件异常时阻塞启动。 */
+  static waitForViewport(timeoutMs: number = 200): Promise<void> {
+    if (BreakpointUtil.viewportWidth > 0) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void) => {
+      let settled = false;
+      let waiter: () => void = (): void => {};
+      const settle = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        const index = BreakpointUtil.viewportWaiters.indexOf(waiter);
+        if (index >= 0) {
+          BreakpointUtil.viewportWaiters.splice(index, 1);
+        }
+        settle();
+      }, timeoutMs);
+      waiter = (): void => {
+        clearTimeout(timer);
+        settle();
+      };
+      BreakpointUtil.viewportWaiters.push(waiter);
+    });
+  }
+
+  private static resolveViewportWaiters(): void {
+    const waiters = BreakpointUtil.viewportWaiters;
+    BreakpointUtil.viewportWaiters = [];
+    for (const resolve of waiters) {
+      resolve();
+    }
   }
 
   /** 断点提交前计算目标详情栏宽度，实际测量继续负责普通缩放。 */
@@ -65,5 +106,6 @@ export class BreakpointUtil {
       BreakpointUtil.lastState = state;
       hilog.warn(DOMAIN, 'testTag', 'Breakpoint state=%{public}s', state);
     }
+    BreakpointUtil.resolveViewportWaiters();
   }
 }

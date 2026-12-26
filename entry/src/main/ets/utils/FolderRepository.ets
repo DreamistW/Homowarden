@@ -7,14 +7,20 @@ import { LocaleUtil } from '../localization/LocaleUtil';
 /** 只在调用方会话内解密文件夹，不缓存明文名称或密钥。 */
 export class FolderRepository {
   /** 离线读取密文缓存，单个名称损坏不阻断其他文件夹。 */
-  static async load(symmetricKey: string): Promise<FolderView[]> {
+  static async load(symmetricKey: string, onNameFailure?: (error: Object) => void): Promise<FolderView[]> {
     await DatabaseUtil.getInstance().createTable();
     const rows = await DatabaseUtil.getInstance().queryAllData(DBTableName.FOLDERS);
     const folders = await Promise.all(rows.map(async (row): Promise<FolderView> => {
       try {
-        return { id: row.id as string, name: await CryptoUtil.decryptField(row.name as string, symmetricKey),
-          unavailable: false };
-      } catch (_) {
+        const name = await CryptoUtil.decryptField(row.name as string, symmetricKey);
+        if (!name) {
+          throw new Error('vault_folder_name_empty');
+        }
+        return { id: row.id as string, name: name, unavailable: false };
+      } catch (error) {
+        if (onNameFailure) {
+          onNameFailure(error as Object);
+        }
         return { id: row.id as string, name: '', unavailable: true };
       }
     }));

@@ -5,11 +5,20 @@ import { Logger } from '@nzy/logger';
 import { common, Want } from '@kit.AbilityKit';
 import { AdaptiveIconButton } from './AdaptiveButton';
 import { CipherFormAction } from './CipherFormAction';
-import { CIPHER_DETAIL_VIEW_ROW_HEIGHT, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
+import {
+  CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN,
+  CIPHER_DETAIL_LABEL_GAP,
+  CIPHER_DETAIL_VIEW_ROW_HEIGHT,
+  CIPHER_DETAIL_VIEW_ROW_PADDING
+} from '../utils/Constants';
 
 @Component
 export struct CipherDetailTextItem {
   @Consume('cipherDetailStackLabels') stackLabels: boolean;
+  // 与页面内其他详情字段共用标签列宽度，保证各字段值起始位置对齐。
+  @Consume('cipherDetailLabelWidth') labelWidth: number;
+  // 英文编辑态缩短输入控件并靠右对齐；中文和窄栏保持铺满。
+  @Consume('cipherDetailCompactEditors') compactEditors: boolean;
   // 文本标题
   @Prop label: ResourceStr;
   // 显示文本内容
@@ -20,6 +29,8 @@ export struct CipherDetailTextItem {
   @Prop showHideButton: boolean = false;
   // 是否显示复制按钮
   @Prop showCopyButton: boolean = true;
+  // 查看态是否允许选择文本；默认隐藏字段由调用方传 false 关闭系统选择菜单。
+  @Prop selectable: boolean = true;
   // 占位符样式
   @Prop placeholder: ResourceStr = '••••••••';
   // 是否编辑模式
@@ -41,7 +52,8 @@ export struct CipherDetailTextItem {
     Text(this.label)
       .fontSize(14)
       .fontColor($r('app.color.cipher_label_foreground'))
-      .width(stacked ? '100%' : 112)
+      .width(stacked ? '100%' : this.labelWidth)
+      .padding({ right: stacked ? 0 : CIPHER_DETAIL_LABEL_GAP })
   }
 
   @Builder
@@ -79,6 +91,9 @@ export struct CipherDetailTextItem {
       Text(this.content ? (this.showContent ? this.content : this.placeholder) : '')
         .fontSize(16)
         .layoutWeight(1)
+        .copyOption(this.canSelectText() ? CopyOptions.LocalDevice : CopyOptions.None)
+        .textSelectable(this.canSelectText() ? TextSelectableMode.SELECTABLE_FOCUSABLE :
+          TextSelectableMode.UNSELECTABLE)
         .transition(TransitionEffect.opacity(0))
     }
 
@@ -164,7 +179,20 @@ export struct CipherDetailTextItem {
         if (!this.isUri && !this.stackLabels) {
           this.fieldLabel(false)
         }
-        this.fieldValue()
+        if (this.isEditable && !this.isUri && !this.stackLabels && this.compactEditors) {
+          // 占位容器占满标签右侧区域，内部控件限制最大宽度并靠右显示。
+          Row() {
+            Row() {
+              this.fieldValue()
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN })
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.End)
+        } else {
+          this.fieldValue()
+        }
       }
       .width('100%')
     }
@@ -172,6 +200,11 @@ export struct CipherDetailTextItem {
     .constraintSize({ minHeight: this.isEditable || this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })
     .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING,
       bottom: this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
+  }
+
+  /** 查看态只对已显示的明文启用选择；编辑态由输入框处理，默认隐藏字段保持关闭。 */
+  private canSelectText(): boolean {
+    return !this.isEditable && this.selectable && this.showContent && !!this.content;
   }
 
   private getAccessibilityLabel(): string {

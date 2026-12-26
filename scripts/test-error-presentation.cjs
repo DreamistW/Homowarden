@@ -69,7 +69,11 @@ function fixture(network) {
 function method(file, name, globals) {
   const source = fs.readFileSync(path.join(root, file + '.ets'), 'utf8').replace(/\r\n/g, '\n');
   const expression = new RegExp(`  (?:private )?(?:async )?${name}\\([^\\n]*\\)[^\\n]*\\{[\\s\\S]*?^  }`, 'm');
-  const match = source.match(expression);
+  // 同步方法的参数和返回类型分行声明，提取前仅合并其签名。
+  const body = name === 'syncCiphersFromServer' ?
+    source.replace(/private async syncCiphersFromServer\([\s\S]*?Promise<boolean> \{/, text => text.replace(/\n\s*/g, ' ')) :
+    source;
+  const match = body.match(expression);
   assert.ok(match, `Method not found: ${file}.${name}`);
   const output = ts.transpileModule('class Subject {\n' + match[0] + '\n}\nexports.Subject = Subject;', {
     compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS }
@@ -127,6 +131,101 @@ test('server validation, combined OTP errors, HTTP errors, and local errors rema
   assert.ok(f.shown[0].message.includes('Disk failed'));
   await f.acknowledge();
 });
+
+test('failed create preserves the form and never replaces the page', async () => {
+  const calls = [];
+  const errors = [];
+  const subject = method('pages/AddCipherPage', 'saveCipher', {
+    AppErrorDialog: { show: (...args) => errors.push(args), showError: (...args) => errors.push(args) },
+    AppToast: { show: () => calls.push('success') }, VaultChangeNotifier: { markLocalChangePending() {} }
+  });
+  const form = { name: 'Unsubmitted entry', fields: [{ value: 'public test value' }],
+    errorMessage: 'error_save_failed', submitError: new Error('failure'), submitCreate: async () => null };
+  Object.assign(subject, { isSubmitting: false, allowSave: true, viewModel: form, getUIContext: () => ({}),
+    pathInfos: { replacePath: () => calls.push('navigate') } });
+  await subject.saveCipher();
+  assert.deepEqual(calls, []);
+  assert.equal(errors.length, 1);
+  assert.equal(subject.viewModel, form);
+  assert.equal(subject.viewModel.fields[0].value, 'public test value');
+  assert.equal(subject.isSubmitting, false);
+});
+
+test('failed update preserves edit mode and never reloads or navigates', async () => {
+  const calls = [];
+  const subject = method('pages/CipherDetailPage', 'saveCipher', {
+    CipherItemType: { LOGIN: 1 }, VaultChangeNotifier: { markLocalChangePending() {} },
+    Logger: { error() {} }, AppErrorDialog: { showError: () => calls.push('error') }
+  });
+  const cipher = { type: 1, name: 'Edited value', login: { uris: [{ uri: 'https://example.invalid' }] } };
+  Object.assign(subject, { cipher, editUris: cipher.login.uris, isSaving: false, isEditable: true, isLoading: false,
+    isDetailLoaded: true, hasUnsavedChanges: () => true, changeEditMode() {},
+    viewModel: { updateCipher: async () => { throw new Error('server rejected'); } }, getUIContext: () => ({}),
+    loadCipherDetail: () => calls.push('reload'), pathInfos: { pop: () => calls.push('navigate') } });
+  await subject.saveCipher();
+  assert.deepEqual(calls, ['error']);
+  assert.equal(subject.isEditable, true);
+  assert.equal(subject.cipher.name, 'Edited value');
+  assert.equal(subject.isSaving, false);
+});
+
+test('background sync reports an indicator, preserves the page, and recovers silently', async () => {
+  const f = fixture();
+  const { BackgroundErrorStore: store } = f.load('utils/BackgroundErrorStore');
+  const calls = [];
+  let result = false;
+  const model = { errorMessage: {}, lastError: { isAxiosError: true,
+    message: '{"code":2300028,"message":"Timeout was reached"}' },
+  syncCiphersInBackground: async () => result, lastSyncUnchanged: false };
+  const subject = method('pages/VaultPage', 'startVaultSync', {
+    VaultViewModel: class {
+      static getSessionRevision() { return 1; }
+      static isSessionActive() { return true; }
+      constructor() { this.errorMessage = undefined; this.lastError = null; this.lastSyncUnchanged = false; }
+      restoreLoadedListState(cached) { Object.assign(this, cached); }
+      syncCiphersInBackground() { return model.syncCiphersInBackground(); }
+    },
+    AutoLockUtil: { hasTimedOut: () => false },
+    BackgroundErrorStore: store, VaultChangeNotifier: { getChangeRevision: () => 1 },
+    AppTextResolver: { resource: () => resource('app.string.error_auth_expired') },
+    AppToast: { show: () => calls.push('toast') }, $r: resource
+  });
+  Object.assign(subject, { getUIContext: () => f.ui, isMounted: true, needRelogin: false,
+    isLoading: false, fullSyncBusy: false, syncTicket: 0, syncChange: -1, syncSession: -1,
+    getCurrentVaultList: () => model,
+    updateVaultData: () => calls.push('publish'), applyCurrentFilter() {}, refreshFilterOptions() {},
+    showReloginDialog: () => calls.push('relogin') });
+  await subject.startVaultSync('background');
+  assert.equal(store.hasErrors(), true);
+  assert.equal(f.shown.length, 0);
+  assert.deepEqual(calls, []);
+  assert.ok(store.message(f.ui, 'vault-sync').startsWith('后台同步数据失败，请尝试手动同步'));
+  assert.ok(store.message(f.ui, 'vault-sync').includes('请求超时'));
+  assert.ok(store.message(f.ui, 'vault-sync').includes('2300028'));
+  result = true;
+  await subject.startVaultSync('background');
+  assert.equal(store.hasErrors(), false);
+});
+
+test('history confirmation stays open when its subsequent reload fails', async () => {
+  for (const file of ['pages/ShareHistory', 'pages/GeneratorHistoryPage']) {
+    const messages = [];
+    const subject = method(file, 'loadHistory', {
+      Logger: { error() {} }, console: { error() {} },
+      AppErrorDialog: { showError: (...args) => messages.push(args) }
+    });
+    Object.assign(subject, { historyLoadGeneration: 0, appearanceGeneration: 0, searchText: '', dbUtil: {
+      queryHistoryBySearch: async () => { throw new Error('database failed'); },
+      queryAllHistory: async () => { throw new Error('database failed'); }
+    }, getUIContext: () => ({}) });
+    assert.equal(await subject.loadHistory(), false);
+    assert.equal(messages.length, 1);
+    const deletion = method(file, 'doDelete', { GENERATOR_HISTORY_TABLE: 'test-history', Logger: { error() {} } });
+    Object.assign(deletion, { dbUtil: { deleteData: async () => {} }, loadHistory: async () => false });
+    assert.equal(await deletion.doDelete({ id: 'public-id' }), false);
+  }
+});
+
 
 test('display preserves platform network causes and codes instead of a generic network message', () => {
   const f = fixture();
@@ -342,4 +441,140 @@ test('login feedback page button opens the existing log export dialog', () => {
   assert.equal(typeof click, 'function');
   click();
   assert.equal(opened, true);
+});
+
+test('short-link HTTP failures propagate their cause and always release the native request', async () => {
+  let destroyed = 0;
+  const timeout = { code: 2300028, message: 'Timeout was reached' };
+  let request = async () => { throw timeout; };
+  const f = fixture({ createHttp: () => ({
+    request: (...args) => request(...args), destroy: () => { destroyed++; }
+  }) });
+  const links = f.load('utils/ParseLinkUtil');
+  await assert.rejects(links.getFullLink('https://b23.tv/demo'), error => error === timeout);
+  request = async () => ({ responseCode: 503 });
+  await assert.rejects(links.getFullLink('https://b23.tv/demo'), error => error.response.status === 503);
+  assert.equal(destroyed, 2);
+});
+
+test('shared tb.cn short links resolve to canonical Goofish profiles without changing Taobao handling', async () => {
+  const shortLink = 'https://m.tb.cn/h.demo?tk=example';
+  const goofish = 'https://pages.goofish.com/sharexy?userid=12345&bft=personal&bfp=%7B%22userId%22%3A%2212345%22%7D';
+  const profile = 'https://www.goofish.com/personal?userId=12345';
+  const taobao = 'https://item.taobao.com/item.htm?id=12345';
+  let target = `${goofish}&amp;ut_sk=tracking&spm=tracking#profile`;
+  let requests = 0;
+  const f = fixture({ createHttp: () => ({
+    request: async () => {
+      requests++;
+      return { responseCode: 200, result: `var url = '${target}';` };
+    },
+    destroy() {}
+  }) });
+  const links = f.load('utils/ParseLinkUtil');
+  const text = `【闲鱼】「${shortLink}」HU287`;
+  assert.equal(await links.getShareLink(text), shortLink);
+  const result = await links.getFullLink(shortLink);
+  assert.equal(result, profile);
+  assert.equal(await links.replaceOutputText(text, result), `【闲鱼】「${profile}」HU287`);
+  assert.equal(links.getGoofishAppLink(result), 'fleamarket://personalPage?userid=12345');
+  assert.equal(links.getGoofishAppLink(goofish), 'fleamarket://personalPage?userid=12345');
+  assert.equal(links.getGoofishAppLink(result.replace('goofish.com', 'goofish.com.example.org')), '');
+  assert.equal(await links.getFullLink(`${goofish}&sp_tk=tracking`), profile);
+  assert.equal(await links.getFullLink(profile), profile);
+  const item = 'https://pages.goofish.com/sharexy?userid=12345&bft=item&bfp=route';
+  assert.equal(await links.getFullLink(`${item}&spm=tracking#item`), `${item}#item`);
+  assert.equal(links.getGoofishAppLink(item), '');
+  assert.equal(requests, 1);
+  target = `${taobao}&spm=tracking`;
+  assert.equal(await links.getFullLink(shortLink), taobao);
+});
+
+test('concurrent sync callers retain the shared request failure and server details', async () => {
+  const f = fixture();
+  const error = { code: 'ERR_BAD_RESPONSE', response: { status: 503, data: { message: 'Database temporarily unavailable' } } };
+  const state = { syncBlocked: false, activeSyncPromise: Promise.resolve(false), activeSyncError: error,
+    activeSyncGuards: [], activeSyncGeneration: 1, syncGeneration: 1, activeSyncChangeRevision: 0 };
+  const subject = method('viewmodel/VaultViewModel', 'syncCiphersFromServer', { VaultViewModel: state,
+    VaultChangeNotifier: { getChangeRevision: () => 0 } });
+  const record = method('viewmodel/VaultViewModel', 'recordSyncError', {
+    LoginErrorUtil: f.load('utils/LoginErrorUtil').LoginErrorUtil,
+    ErrorMessageUtil: f.load('utils/ErrorMessageUtil').ErrorMessageUtil,
+    ...f.load('localization/AppText')
+  });
+  subject.recordSyncError = error => record.recordSyncError.call(subject, error);
+  assert.equal(await subject.syncCiphersFromServer(() => true), false);
+  assert.equal(subject.lastError, error);
+  assert.equal(subject.errorMessage.key, 'error_server_unavailable');
+  assert.ok(subject.errorDetail.includes('Database temporarily unavailable'));
+});
+
+// 认证失效是需要用户确认的会话操作，覆盖普通失败与认证失败的分流。
+test('automatic and manual authentication failures show one relogin dialog without generic errors', async () => {
+  for (const scenario of ['background', 'manual']) {
+    const calls = [];
+    const globals = {
+      BackgroundErrorStore: { clear: () => calls.push('clear'), setError: () => calls.push('indicator') },
+      VaultChangeNotifier: { getChangeRevision: () => 1 },
+      AppErrorDialog: { show: () => calls.push('generic'), showError: () => calls.push('generic') },
+      AppToast: { show: () => calls.push('toast') }, AutoLockUtil: { hasTimedOut: () => false } };
+    globals.VaultViewModel = class {
+      static getSessionRevision() { return 7; }
+      static isSessionActive() { return true; }
+      constructor() { this.errorMessage = undefined; this.lastError = null; }
+      restoreLoadedListState(cached) { Object.assign(this, cached); }
+      syncCiphersInBackground() { return fail(); }
+      loadCiphers() { return fail(); }
+    };
+    const item = method('pages/VaultPage', 'startVaultSync', globals);
+    const dialog = method('pages/VaultPage', 'showReloginDialog', globals);
+    Object.assign(item, { isMounted: true, needRelogin: false,
+      passwordDialogController: { close() {} }, deleteConfirmController: { close() {} },
+      reloginDialogController: { open: () => calls.push('relogin') } });
+    item.showReloginDialog = session => dialog.showReloginDialog.call(item, session);
+    const fail = async () => { item.showReloginDialog(7); item.showReloginDialog(7); return false; };
+    item.isLoading = false;
+    item.fullSyncBusy = false;
+    item.getCurrentVaultList = () => ({ errorMessage: {}, syncCiphersInBackground: fail, loadCiphers: fail });
+    item.updateVaultData = () => calls.push('publish');
+    await item.startVaultSync(scenario);
+    assert.equal(calls.filter(call => call === 'relogin').length, 1);
+    assert.equal(calls.includes('generic'), false);
+    assert.equal(calls.includes('toast'), false);
+    item.isMounted = false;
+    item.needRelogin = false;
+    item.showReloginDialog(7);
+    item.isMounted = true;
+    item.showReloginDialog(6);
+    assert.equal(calls.filter(call => call === 'relogin').length, 1);
+  }
+});
+
+test('relogin acknowledgement deactivates credentials and stops sync before navigating', async () => {
+  const calls = [];
+  let revision = 7;
+  const item = method('pages/VaultPage', 'confirmRelogin', {
+    VaultViewModel: { getSessionRevision: () => revision,
+      prepareForLogout: async () => { calls.push('stop'); revision++; } },
+    CredentialStore: { deactivate: async () => calls.push('deactivate'), isLoggedInSync: () => false },
+    WindowPrivacyUtil: { applyForCurrentState: async () => calls.push('privacy') }
+  });
+  Object.assign(item, { isMounted: true, needRelogin: true, reloginSession: 7,
+    logout: () => calls.push('login') });
+  assert.equal(await item.confirmRelogin(), true);
+  assert.deepEqual(calls, ['deactivate', 'stop', 'privacy', 'login']);
+  calls.length = 0;
+  await item.confirmRelogin();
+  assert.deepEqual(calls, []);
+});
+
+test('failed credential deactivation leaves relogin confirmation available without navigation', async () => {
+  const item = method('pages/VaultPage', 'confirmRelogin', {
+    VaultViewModel: { getSessionRevision: () => 7 },
+    CredentialStore: { deactivate: async () => { throw new Error('Disk full'); } }
+  });
+  Object.assign(item, { isMounted: true, needRelogin: true, reloginSession: 7,
+    logout: () => assert.fail('must not navigate') });
+  await assert.rejects(item.confirmRelogin(), /Disk full/);
+  assert.equal(item.needRelogin, true);
 });

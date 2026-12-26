@@ -1,5 +1,8 @@
 {
   "string": [
+    {"name":"settings_add_desktop_widget","value":"添加桌面卡片"},
+    {"name":"settings_source_repository","value":"开源仓库"},
+    {"name":"error_open_widget_manager","value":"无法打开系统卡片添加页面"},
     {"name":"common_release_to_refresh","value":"松开刷新"},
     {"name":"vault_last_sync","value":"最近同步：%1$s"},
     {"name":"vault_no_sync","value":"暂无同步记录"},
@@ -473,6 +476,10 @@
     {
       "name": "vault_refresh_failed",
       "value": "密码库刷新失败"
+    },
+    {
+      "name": "vault_force_full_sync",
+      "value": "立即同步密码库"
     },
     {
       "name": "vault_filter_all",

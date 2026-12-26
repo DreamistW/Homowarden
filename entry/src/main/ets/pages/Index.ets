@@ -140,6 +140,9 @@ struct Index {
     if (!DataPreferences.getInstance().hasSync(AUTO_LOCK_TIMEOUT)) {
       DataPreferences.getInstance().putSync(AUTO_LOCK_TIMEOUT, AutoLockTimeout.NEVER);
     }
+    // 首次布局完成前不跳转到主页面，确保 VaultPage 一挂载就按窗口实际宽度选择单栏或分栏。
+    await BreakpointUtil.waitForViewport();
+
     this.getLoginStatus();
     void WindowPrivacyUtil.applyForCurrentState();
     if (!this.isLogin) {

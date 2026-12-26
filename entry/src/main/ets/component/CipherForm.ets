@@ -30,6 +30,8 @@ export struct CipherHeading {
       } else {
         Text(this.name || $r('app.string.cipher_detail_title'))
           .fontSize(24).fontWeight(FontWeight.Medium).layoutWeight(1)
+          .copyOption(CopyOptions.LocalDevice)
+          .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
           .transition(TransitionEffect.opacity(0))
       }
     }.width('100%').padding({ top: 12 })

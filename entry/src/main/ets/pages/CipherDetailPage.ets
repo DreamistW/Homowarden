@@ -5,6 +5,9 @@ import {
   CardBrandType,
   CipherFieldType,
   CipherItemType,
+  CIPHER_DETAIL_LABEL_GAP,
+  CIPHER_DETAIL_LABEL_WIDTH_EN,
+  CIPHER_DETAIL_LABEL_WIDTH_ZH,
   CIPHER_DETAIL_VIEW_ROW_HEIGHT,
   CIPHER_DETAIL_VIEW_ROW_PADDING,
   IdentityTitleType,
@@ -68,6 +71,10 @@ export struct CipherDetailPage {
   @State isEditable: boolean = false;
   @State isDetailLoaded: boolean = false;
   @Provide('cipherDetailStackLabels') stackDetailLabels: boolean = true;
+  // 英文下统一加宽标签列，并让编辑态输入控件缩短后靠右对齐。
+  @Provide('cipherDetailLabelWidth') detailLabelWidth: number =
+    LocaleUtil.isChinese() ? CIPHER_DETAIL_LABEL_WIDTH_ZH : CIPHER_DETAIL_LABEL_WIDTH_EN;
+  @Provide('cipherDetailCompactEditors') compactDetailEditors: boolean = !LocaleUtil.isChinese();
   private detailViewportWidth: number = 0;
   @StorageProp('detailLayoutWidth') @Watch('prepareFieldLayout') targetDetailWidth: number = 0;
   @State selectedCardBrand: CardBrandType = CardBrandType.NONE;
@@ -153,7 +160,15 @@ export struct CipherDetailPage {
     this.identityTitleOptions = AppOptionFactory.identityTitles();
     this.cardBrandOptions = AppOptionFactory.cardBrands();
     this.refreshFormattedDates();
+    this.updateDetailLanguageLayout();
     this.updateDetailFieldLayout(this.detailViewportWidth);
+  }
+
+  /** 英文标签更长，加宽标签列并收紧编辑态控件宽度；中文保持原有布局。 */
+  private updateDetailLanguageLayout(): void {
+    const chinese = LocaleUtil.isChinese();
+    this.detailLabelWidth = chinese ? CIPHER_DETAIL_LABEL_WIDTH_ZH : CIPHER_DETAIL_LABEL_WIDTH_EN;
+    this.compactDetailEditors = !chinese;
   }
 
   /** 外层切换布局时提前确定标签方向，避免复杂卡片先横排再竖排。 */
@@ -659,7 +674,8 @@ export struct CipherDetailPage {
                 CipherFolderField({
                   folderId: this.cipher.folderId || '', symmetricKey: this.viewModel.symmetricKey,
                   editable: this.isEditable, disabled: this.isSaving,
-                  stackedLabel: this.stackDetailLabels,
+                  stackedLabel: this.stackDetailLabels, labelWidth: this.detailLabelWidth,
+                  compactEditor: this.compactDetailEditors,
                   lastInSection: !this.isEditable,
                   onFolderDeleted: (folderId: string) => { this.handleFolderDeleted(folderId); },
                   onChange: (folderId: string | null) => { this.cipher.folderId = folderId; }
@@ -710,6 +726,9 @@ export struct CipherDetailPage {
                       .fontSize(14)
                       .fontColor(this.hasNotes() ? $r('sys.color.font_primary') : $r('app.color.cipher_label_foreground'))
                       .layoutWeight(1)
+                      .copyOption(this.hasNotes() ? CopyOptions.LocalDevice : CopyOptions.None)
+                      .textSelectable(this.hasNotes() ? TextSelectableMode.SELECTABLE_FOCUSABLE :
+                        TextSelectableMode.UNSELECTABLE)
                     if (this.hasNotes()) {
                       AdaptiveIconButton({
                         icon: $r('app.media.icon_copy'),
@@ -753,11 +772,14 @@ export struct CipherDetailPage {
                   Text($r('app.string.cipher_created'))
                     .fontSize(14)
                     .fontColor($r('app.color.cipher_label_foreground'))
-                    .width(80)
+                    .width(this.detailLabelWidth)
+                    .padding({ right: CIPHER_DETAIL_LABEL_GAP })
 
                   Text(this.formattedCreationDate)
                     .fontSize(14)
                     .layoutWeight(1)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
                 }
                 .width('100%')
                 .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING, bottom: CIPHER_DETAIL_VIEW_ROW_PADDING })
@@ -766,11 +788,14 @@ export struct CipherDetailPage {
                   Text($r('app.string.cipher_modified'))
                     .fontSize(14)
                     .fontColor($r('app.color.cipher_label_foreground'))
-                    .width(80)
+                    .width(this.detailLabelWidth)
+                    .padding({ right: CIPHER_DETAIL_LABEL_GAP })
 
                   Text(this.formattedRevisionDate)
                     .fontSize(14)
                     .layoutWeight(1)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
                 }
                 .width('100%')
                 .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING,
@@ -781,11 +806,14 @@ export struct CipherDetailPage {
                     Text($r('app.string.cipher_deleted'))
                       .fontSize(14)
                       .fontColor($r('app.color.cipher_label_foreground'))
-                      .width(80)
+                      .width(this.detailLabelWidth)
+                      .padding({ right: CIPHER_DETAIL_LABEL_GAP })
 
                     Text(this.formattedDeletedDate)
                       .fontSize(14)
                       .layoutWeight(1)
+                      .copyOption(CopyOptions.LocalDevice)
+                      .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
                   }
                   .width('100%')
                   .padding({ top: CIPHER_DETAIL_VIEW_ROW_PADDING })
@@ -856,11 +884,14 @@ export struct CipherDetailPage {
   private buildCollectionField() {
     Row() {
       Text($r('app.string.vault_scope_collections')).fontSize(14)
-        .fontColor($r('app.color.cipher_label_foreground')).width(112)
+        .fontColor($r('app.color.cipher_label_foreground')).width(this.detailLabelWidth)
+        .padding({ right: CIPHER_DETAIL_LABEL_GAP })
       Column({ space: 4 }) {
         if (this.cipher.collectionNames?.length) {
           ForEach(this.cipher.collectionNames, (name: string) => {
             Text(name || $r('app.string.cipher_collection_unavailable')).fontSize(14).width('100%')
+              .copyOption(name ? CopyOptions.LocalDevice : CopyOptions.None)
+              .textSelectable(name ? TextSelectableMode.SELECTABLE_FOCUSABLE : TextSelectableMode.UNSELECTABLE)
           }, (name: string, index: number) => `${index}:${name}`)
         } else {
           Text($r('app.string.cipher_collection_none')).fontSize(14).width('100%')
@@ -897,6 +928,7 @@ export struct CipherDetailPage {
         content: this.cipher.login?.password ?? '',
         showContent: this.showHideField,
         showHideButton: true,
+        selectable: false,
         isEditable: this.isEditable,
         lastInSection: !this.isEditable && !this.hasTrailingTotp(),
         unavailableText: this.cipher.viewPassword === false ? $r('app.string.cipher_password_unavailable') : undefined,
@@ -975,6 +1007,7 @@ export struct CipherDetailPage {
         content: this.cipher.card?.number ?? '',
         showContent: this.showHideField,
         showHideButton: true,
+        selectable: false,
         isEditable: this.isEditable,
         unavailableText: this.cipher.viewPassword === false ? $r('app.string.cipher_number_unavailable') : undefined,
         onValueChange: (value: string) => {
@@ -1040,6 +1073,7 @@ export struct CipherDetailPage {
         content: this.cipher.card?.code ?? '',
         showContent: this.showHideField,
         showHideButton: true,
+        selectable: false,
         isEditable: this.isEditable,
         lastInSection: !this.isEditable,
         unavailableText: this.cipher.viewPassword === false ? $r('app.string.cipher_code_unavailable') : undefined,
@@ -1138,6 +1172,7 @@ export struct CipherDetailPage {
         content: this.cipher.identity?.ssn ?? '',
         showContent: this.showHideField,
         showHideButton: true,
+        selectable: false,
         isEditable: this.isEditable,
         onValueChange: (value: string) => {
           if (this.cipher.identity) {
@@ -1152,6 +1187,7 @@ export struct CipherDetailPage {
         content: this.cipher.identity?.passportNumber ?? '',
         showContent: this.showHideField,
         showHideButton: true,
+        selectable: false,
         isEditable: this.isEditable,
         onValueChange: (value: string) => {
           if (this.cipher.identity) {
@@ -1356,6 +1392,7 @@ export struct CipherDetailPage {
             content: this.getFieldValue(field),
             showContent: (field.type == CipherFieldType.HIDE) ? this.showHideField : true,
             showHideButton: (field.type == CipherFieldType.HIDE) ? true : false,
+            selectable: field.type !== CipherFieldType.HIDE,
             lastInSection: index === (this.cipher.fields?.length ?? 0) - 1,
             isEditable: false
           })

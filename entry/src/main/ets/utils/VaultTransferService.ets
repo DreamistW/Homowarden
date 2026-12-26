@@ -79,7 +79,7 @@ export class VaultTransferService {
       if (!this.isCurrentSession()) {
         return false;
       }
-      const refreshed = await vault.syncCiphersInBackground(() => this.isCurrentSession());
+      const refreshed = await vault.syncCiphersInBackground(() => this.isCurrentSession(), 'force_full');
       if (this.isCurrentSession()) {
         VaultChangeNotifier.setVaultReloadRequired();
       }

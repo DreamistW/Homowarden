@@ -18,12 +18,14 @@ import {
 import { Logger } from '@nzy/logger';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { SessionTokenUtil } from '../utils/SessionTokenUtil';
+import { LoginRequestError } from '../model/LoginError';
 import { AxiosResponse } from '@ohos/axios';
 import { getServerEndpoints } from './ServerEndpointResolver';
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { util } from '@kit.ArkTS';
 
 const SYNC_TIMEOUT_MS = 60000;
+const ACCOUNT_REVISION_TIMEOUT_MS = 5000;
 
 /** 将同步请求当前阶段写回调用方，便于失败时生成脱敏诊断摘要。 */
 export interface VaultSyncProgress {
@@ -77,6 +79,36 @@ export async function getAllCiphers(progress?: VaultSyncProgress): Promise<Vault
     Logger.error('Failed to sync vault: ' + ErrorMessageUtil.getMessage(error as Object));
     return Promise.reject(error);
   });
+}
+
+/** 获取账户版本时间；该值仅用于判断是否需要同步，不写入日志或本地存储。 */
+export async function getAccountRevisionDate(): Promise<number | null> {
+  try {
+    const baseURL = await getApiBaseUrl();
+    const client = createHttpClient(baseURL, { timeout: ACCOUNT_REVISION_TIMEOUT_MS });
+    const token = await SessionTokenUtil.getAccessToken();
+    const response: AxiosResponse<number | string | null> = await client.get('/accounts/revision-date', {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    const value = response.data;
+    if (value === -1 || value === '-1') {
+      throw new Error('auth_session_expired');
+    }
+    if (typeof value === 'number') {
+      return Number.isSafeInteger(value) && value > 0 ? value : null;
+    }
+    if (typeof value === 'string' && /^\d+$/.test(value)) {
+      const parsed = Number(value);
+      return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+  } catch (error) {
+    const failure = error as LoginRequestError;
+    if (failure.message === 'auth_session_expired' || failure.response?.status === 401) {
+      throw error as Error;
+    }
+    return null;
+  }
 }
 
 /**

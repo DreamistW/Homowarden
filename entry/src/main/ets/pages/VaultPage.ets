@@ -5,7 +5,9 @@ import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { CredentialStore } from '../utils/CredentialStore';
 import { RecentCipherStore } from '../utils/RecentCipherStore';
 import { EntryRouter } from '../../../../EntryRouter';
-import { AddCipherParams, Cipher, CipherDetailMode, CipherDetailParams, CipherIdentity } from '../model/CipherModels';
+import {
+  AddCipherParams, Cipher, CipherCopyField, CipherDetailMode, CipherDetailParams, CipherIdentity
+} from '../model/CipherModels';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../component/PullRefreshHeader';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { common, Want } from '@kit.AbilityKit';
@@ -15,14 +17,14 @@ import { FormDialog } from '../component/FormDialog';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { OptionDialog } from '../component/OptionDialog';
 import { FolderPicker } from '../component/FolderPicker';
-import { REFRESH_FADE, REFRESH_MOTION, SEARCH_MOTION, SEARCH_TRANSITION } from '../component/ListMotion';
+import { REFRESH_MOTION, SEARCH_MOTION } from '../component/ListMotion';
 import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import { ALL_FOLDERS, FolderOption, VaultScopeGroup } from '../model/FolderModels';
 import { DataPreferences } from '@abner/datastore';
 import {
   CipherItemType, FilterType, NEED_RELOAD_CIPHERS, VAULT_INITIAL_LOADING_INDICATOR_DELAY_MS
 } from '../utils/Constants';
-import { CipherCopyField, CipherItem } from '../component/CipherItem';
+import { CipherItem } from '../component/CipherItem';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { VaultChangeNotifier, VaultLocalChange, VaultLocalChangeType } from '../utils/VaultChangeNotifier';
 import { MainNavigationItem, mainNavigationItems, MainTab } from '../component/MainNavigationItems';
@@ -50,8 +52,12 @@ import { promptAction } from '@kit.ArkUI';
 import { FormFactorUtil } from '../utils/FormFactorUtil';
 import { QuickEntryManager } from '../utils/QuickEntryManager';
 import { AutoLockUtil } from '../utils/AutoLockUtil';
+import { VaultListDataSource } from '../utils/VaultListDataSource';
+import { VaultDiagnostics } from '../utils/VaultDiagnostics';
 
 const COMPACT_TAB_CONTENT_INSET = 104;
+// 两次有效导航点击在 350 毫秒内视为双击。
+const MAIN_NAVIGATION_DOUBLE_TAP_WINDOW_MS = 350;
 // 列表末行需要能滚到悬浮新增按钮上方。
 const VAULT_ADD_BUTTON_INSET = 74;
 /** 分栏为新建按钮及底部边距预留 74 vp；PC 额外预留刷新按钮的 66 vp。 */
@@ -76,19 +82,21 @@ struct VaultContent {
   @StorageLink('localeRevision') @Watch('handleLocaleRevision') localeRevision: number = 0;
   @StorageLink('vaultCommittedChangeRevision') @Watch('handleCommittedChange') committedChangeRevision: number = 0;
   @Prop @Watch('handleActivationRevision') activationRevision: number = 0;
-  @Prop @Watch('handleManualRefreshRevision') manualRefreshRevision: number = 0;
+  @Prop @Watch('handleSyncResult') syncResultRevision: number = 0;
+  @Prop @Watch('handleRelogin') needRelogin: boolean = false;
+  onRequestSync: (source: string) => void = () => {};
   @Prop pullToRefreshEnabled: boolean = true;
   @Prop bottomContentInset: number = 0;
   @Prop splitLayout: boolean = false;
   @Prop quietInitialLoad: boolean = false;
+  @Prop @Watch('handleScrollToTop') scrollToTopRevision: number = 0;
   @Prop currentDetailId: string = '';
   onVaultDataChanged: (model: VaultViewModel, synced: boolean) => void = () => {};
-  // 仅布局交接可跳过已完成的同步，普通重新进入仍走首次加载。
+  // 布局交接或已有请求时复用当前同步，普通重新进入只需检查服务器版本。
   takeSyncedLayout: () => boolean = () => false;
   getLoadedVaultList: () => VaultViewModel | null = () => null;
   onNavigateToDetail: (params: CipherDetailParams) => void = () => {};
   onCipherDeleted: (cipherId: string) => void = () => {};
-  onRelogin: () => void = () => {};
   @State viewModel: VaultViewModel = new VaultViewModel();
   private listScroller: ListScroller = new ListScroller();
   // 配置变化只刷新文案，不应把已同步的列表标记为未同步。
@@ -104,10 +112,12 @@ struct VaultContent {
   @State folderOptions: FolderOption[] = [];
   onFolderSelected: (folderId: string) => void = () => {};
   @State filterOptions: AppDropdownOption[] = AppOptionFactory.vaultFilters(0, 0, 0, 0, 0, 0, 0);
-  @State displayCiphers: Cipher[] = [];
+  // 数据源实例稳定，搜索和筛选只替换结果并通知列表。
+  private listDataSource: VaultListDataSource = new VaultListDataSource();
+  @State private displayCount: number = 0;
   @State isInitialLoading: boolean = true;
   @State private showInitialLoadingIndicator: boolean = false;
-  @State isLoading: boolean = false;
+  @Prop isLoading: boolean = false;
   @State private pullPhase: RefreshStatus = RefreshStatus.Inactive;
   @State passwordInput: string = '';
   @State passwordError: ResourceStr = '';
@@ -118,26 +128,10 @@ struct VaultContent {
   private pendingDeleteSession: number = -1;
   private isDeleting: boolean = false;
   private isMounted: boolean = false;
+  private renderProbeStartedAt: number = 0;
   private initialLoadTimer: number = -1;
   private initialIndicatorTimer: number = -1;
-  private reloginSession: number = -1;
-  private needRelogin: boolean = false;
-  @State reloginTitle: ResourceStr = $r('app.string.vault_relogin_title');
-  @State reloginMessage: ResourceStr = $r('app.string.vault_relogin_message');
-  @State reloginConfirmText: ResourceStr = $r('app.string.common_confirm');
-  // 认证失效需要确认后结束会话，不能走只负责告知的普通错误框。
-  private reloginDialogController: CustomDialogController = new CustomDialogController({
-    builder: ConfirmDialog({
-      title: $reloginTitle,
-      message: $reloginMessage,
-      confirmText: $reloginConfirmText,
-      showCancel: false,
-      onConfirm: async (): Promise<boolean> => this.confirmRelogin()
-    }),
-    autoCancel: false,
-    alignment: DialogAlignment.Center,
-    customStyle: false
-  });
+  private searchFilterTimer: number = -1;
   @State deleteConfirmTitle: ResourceStr = $r('app.string.cipher_delete_title');
   @State deleteConfirmMessage: ResourceStr = '';
   @State deleteConfirmText: ResourceStr = $r('app.string.common_delete');
@@ -170,22 +164,22 @@ struct VaultContent {
   });
   aboutToAppear(): void {
     this.isMounted = true;
-    this.needRelogin = false;
     const session = VaultViewModel.getSessionRevision();
     const loadedList = this.getLoadedVaultList();
     if (loadedList) {
       this.viewModel.restoreLoadedListState(loadedList);
       this.refreshFilterOptions();
-      this.applyCurrentFilter();
+      this.applyCurrentFilter(true);
       this.isInitialLoading = false;
-    }
-    this.viewModel.onReLoginRequired = () => this.showReloginDialog(session);
-    if (loadedList && this.takeSyncedLayout()) {
-      this.listSynced = true;
+      const skipSync = this.takeSyncedLayout();
+      this.listSynced = skipSync;
       // 仍消费挂载间隙提交的变更，避免重复读库、同步和触发组织权限刷新。
       this.initialLoadTimer = setTimeout(() => {
         this.initialLoadTimer = -1;
-        if (session === VaultViewModel.getSessionRevision()) { this.consumeCommittedChange(); }
+        if (this.isMounted && session === VaultViewModel.getSessionRevision() &&
+          !this.consumeCommittedChange() && !skipSync) {
+          this.onRequestSync('background');
+        }
       }, 0);
       return;
     }
@@ -206,14 +200,12 @@ struct VaultContent {
 
   aboutToDisappear(): void {
     this.isMounted = false;
+    this.clearSearchFilterTimer();
     if (this.initialLoadTimer >= 0) {
       clearTimeout(this.initialLoadTimer);
       this.initialLoadTimer = -1;
     }
     this.clearInitialIndicatorTimer();
-    this.viewModel.onReLoginRequired = undefined;
-    this.needRelogin = false;
-    this.reloginDialogController.close();
     this.pendingProtectedAction = null;
     this.passwordDialogController.close();
     this.pendingDeleteCipher = null;
@@ -233,9 +225,27 @@ struct VaultContent {
     this.consumeCommittedChange();
   }
 
-  private handleManualRefreshRevision(): void {
-    if (!this.isLoading) {
-      void this.loadCiphers(true);
+  private handleRelogin(): void {
+    if (!this.needRelogin) { return; }
+    this.pendingProtectedAction = null;
+    this.passwordDialogController.close();
+    this.pendingDeleteCipher = null;
+    this.deleteConfirmController.close();
+  }
+
+  /** 列表重建后，只有当前挂载的实例接收同步结果。 */
+  private handleSyncResult(): void {
+    if (!this.isMounted) { return; }
+    const model = this.getLoadedVaultList();
+    if (!model) { return; }
+    const unchanged = model.lastSyncUnchanged && this.viewModel.allCiphers === model.allCiphers;
+    this.viewModel.restoreLoadedListState(model);
+    this.listSynced = !model.lastError;
+    this.isInitialLoading = false;
+    this.clearInitialIndicatorTimer();
+    if (!unchanged) {
+      this.applyCurrentFilter(true);
+      this.refreshFilterOptions();
     }
   }
 
@@ -263,7 +273,7 @@ struct VaultContent {
     // 语言变化后重排身份姓名并重建带数量的筛选文案
     this.viewModel.refreshLocale();
     this.refreshFilterOptions();
-    this.applyCurrentFilter();
+    this.applyCurrentFilter(true);
     this.publishVaultData(this.listSynced);
   }
 
@@ -276,7 +286,8 @@ struct VaultContent {
     this.filterOptions = this.viewModel.filterOptions.slice();
   }
 
-  private applyCurrentFilter(): void {
+  private applyCurrentFilter(dataChanged: boolean = false): void {
+    this.clearSearchFilterTimer();
     this.folderOptions = this.viewModel.buildFolderOptions(this.selectedType);
     // 外部删除当前空文件夹时保留选择入口，避免静默切到全部项目。
     if (!this.folderOptions.some((option: FolderOption) => option.value === this.selectedFolderId)) {
@@ -289,9 +300,62 @@ struct VaultContent {
             group: VaultScopeGroup.FOLDERS }];
       }
     }
-    this.viewModel.filterCiphers(this.selectedType, this.searchText, this.selectedFolderId);
-    this.displayCiphers = this.viewModel.filteredCiphers.slice();
+    this.filterAndPublish(dataChanged);
     this.refreshRecent();
+  }
+
+  /** 只更新主列表结果，供搜索防抖使用，避免重建目录和最近访问数据。 */
+  private filterAndPublish(dataChanged: boolean): void {
+    this.viewModel.filterCiphers(this.selectedType, this.searchText, this.selectedFolderId);
+    const items = this.viewModel.filteredCiphers;
+    this.listDataSource.replace(items, dataChanged);
+    this.displayCount = items.length;
+  }
+
+  /** 搜索输入立即回写绑定值，短暂合并过滤；清空则同步清除旧结果。 */
+  private handleSearchChange(value: string): void {
+    this.searchText = value;
+    this.clearSearchFilterTimer();
+    if (value.trim().length === 0) {
+      this.filterAndPublish(false);
+      this.scrollListToTop();
+      return;
+    }
+    const session = VaultViewModel.getSessionRevision();
+    const timer = setTimeout(() => {
+      if (timer !== this.searchFilterTimer) {
+        return;
+      }
+      this.searchFilterTimer = -1;
+      if (!this.isMounted || this.needRelogin || !VaultViewModel.isSessionActive() ||
+        session !== VaultViewModel.getSessionRevision()) {
+        return;
+      }
+      this.filterAndPublish(false);
+      this.scrollListToTop();
+    }, 80);
+    this.searchFilterTimer = timer;
+  }
+
+  /** 取消尚未执行的搜索结果发布，防止跨筛选、刷新或会话回写。 */
+  private clearSearchFilterTimer(): void {
+    if (this.searchFilterTimer >= 0) {
+      clearTimeout(this.searchFilterTimer);
+      this.searchFilterTimer = -1;
+    }
+  }
+
+  /** 搜索或导航操作需要时回到列表首项。 */
+  private scrollListToTop(animated: boolean = false): void {
+    this.listScroller.scrollToIndex(0, animated);
+  }
+
+  /** 密码库导航双击时将当前列表平滑回到首项。 */
+  private handleScrollToTop(): void {
+    if (!this.isMounted || this.isInitialLoading || this.displayCount === 0) {
+      return;
+    }
+    this.scrollListToTop(true);
   }
 
   /** 搜索、状态、类型或归属筛选时只展示命中结果。 */
@@ -305,83 +369,93 @@ struct VaultContent {
       RecentCipherStore.resolve(this.viewModel.allCiphers) : [];
   }
 
-  /** 先读取本地快照，仅由当前列表发布结果并安排后续同步。 */
+  /** 从数据交到界面开始计时，等列表出现后记入渲染耗时。 */
+  private armRenderProbe(): void {
+    if (this.renderProbeStartedAt > 0) {
+      return;
+    }
+    this.renderProbeStartedAt = Date.now();
+  }
+
+  /** 列表首次出现时记录渲染耗时，不包含条目内容。 */
+  private noteListRendered(): void {
+    if (this.renderProbeStartedAt <= 0) {
+      return;
+    }
+    const renderMs = Date.now() - this.renderProbeStartedAt;
+    const operationId = this.viewModel.activeOperationId;
+    this.renderProbeStartedAt = 0;
+    VaultDiagnostics.logStage(operationId, 'initial_mount', 'render_list', renderMs, this.displayCount);
+  }
+
+  /** 先尝试当前会话的内存缓存，未命中或缓存过期时再读取本地快照并安排后续同步。 */
   private async loadCiphersWithBackgroundSync(session: number): Promise<void> {
-    const isCurrent = (): boolean => this.isMounted && session === VaultViewModel.getSessionRevision();
+    const revision = this.syncResultRevision;
+    const isCurrent = (): boolean => this.isMounted && session === VaultViewModel.getSessionRevision() &&
+      revision === this.syncResultRevision;
     try {
       if (!isCurrent()) {
         return;
       }
-      const localResult = await this.viewModel.loadCiphers(false, 'initial_mount', false, isCurrent);
+      const restoredFromCache = await this.viewModel.restoreCachedList(isCurrent);
       if (!isCurrent()) {
         return;
       }
-      if (!localResult && this.viewModel.lastError &&
-        (this.viewModel.lastError as Error).message !== 'vault_cache_unavailable') {
-        AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError, $r('app.string.error_load_failed'));
+      if (!restoredFromCache) {
+        const localResult = await this.viewModel.loadCiphers(false, 'initial_mount', false, isCurrent);
+        if (!isCurrent()) {
+          return;
+        }
+        if (!localResult && this.viewModel.lastError &&
+          (this.viewModel.lastError as Error).message !== 'vault_cache_unavailable') {
+          AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError, $r('app.string.error_load_failed'));
+        }
       }
 
-      this.applyCurrentFilter();
+      this.applyCurrentFilter(true);
       this.refreshFilterOptions();
       this.publishVaultData();
     } finally {
       if (this.isMounted) {
+        if (this.isInitialLoading) {
+          this.armRenderProbe();
+        }
         this.clearInitialIndicatorTimer();
         this.isInitialLoading = false;
       }
     }
     // 已提交的本地变更由重载入口安排同步。
     if (isCurrent() && !this.consumeCommittedChange()) {
-      void this.doBackgroundSync();
-    }
-  }
-
-  /** 静默同步服务器数据，并丢弃本地编辑发生前启动的过期结果 */
-  private async doBackgroundSync() {
-    const changeRevision = VaultChangeNotifier.getChangeRevision();
-    const session = VaultViewModel.getSessionRevision();
-    const result = await this.viewModel.syncCiphersInBackground(() => {
-      return this.isMounted && session === VaultViewModel.getSessionRevision() &&
-        changeRevision === VaultChangeNotifier.getChangeRevision();
-    });
-    if (!this.isMounted || session !== VaultViewModel.getSessionRevision() ||
-      changeRevision !== VaultChangeNotifier.getChangeRevision()) {
-      return;
-    }
-
-    if (result) {
-      BackgroundErrorStore.clear('vault-sync');
-    }
-    const error = this.viewModel.lastError as Error | null;
-    if (result || error?.message === 'vault_decryption_partial' || error?.message === 'vault_decryption_failed') {
-      this.applyCurrentFilter();
-      this.refreshFilterOptions();
-      this.publishVaultData(result);
-    }
-    if (!result && !this.needRelogin && this.viewModel.errorMessage) {
-      BackgroundErrorStore.setError('vault-sync', error, $r('app.string.vault_background_sync_failed'));
+      this.onRequestSync('background');
     }
   }
 
   private async reloadCiphersAfterLocalChange() {
-    const localResult = await this.viewModel.loadCiphers(false, 'local_change');
+    const session = VaultViewModel.getSessionRevision();
+    const change = VaultChangeNotifier.getChangeRevision();
+    const revision = this.syncResultRevision;
+    const current = (): boolean => this.isMounted && session === VaultViewModel.getSessionRevision() &&
+      change === VaultChangeNotifier.getChangeRevision() && revision === this.syncResultRevision;
+    const localResult = await this.viewModel.loadCiphers(false, 'local_change', false, current);
+    if (!current()) { return; }
     const error = this.viewModel.lastError as Error | null;
     if (localResult || error?.message === 'vault_decryption_partial' || error?.message === 'vault_decryption_failed' ||
       error?.message === 'vault_cache_partial_unverified') {
-      this.applyCurrentFilter();
+      this.applyCurrentFilter(true);
       this.refreshFilterOptions();
       this.publishVaultData();
     } else if (error && error.message !== 'vault_cache_unavailable') {
       AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError, $r('app.string.error_load_failed'));
     }
-    void this.doBackgroundSync();
+    this.onRequestSync('background');
   }
 
   private async handleLocalVaultChange(change: VaultLocalChange | null): Promise<void> {
+    this.clearSearchFilterTimer();
     // 先更新内存列表保证返回页面即时可见，再以数据库和后台同步结果校准
     if (change?.type === VaultLocalChangeType.UPSERT && change.cipher) {
       this.viewModel.applyLocalCipherChange(change.cipher, this.selectedType, this.searchText);
-      this.applyCurrentFilter();
+      this.applyCurrentFilter(true);
       this.refreshFilterOptions();
       this.publishVaultData();
       void this.reloadCiphersAfterLocalChange();
@@ -390,7 +464,7 @@ struct VaultContent {
 
     if (change?.type === VaultLocalChangeType.DELETE && change.cipherId) {
       this.viewModel.applyLocalCipherDeletion(change.cipherId, this.selectedType, this.searchText);
-      this.applyCurrentFilter();
+      this.applyCurrentFilter(true);
       this.refreshFilterOptions();
       this.publishVaultData();
       void this.reloadCiphersAfterLocalChange();
@@ -398,91 +472,6 @@ struct VaultContent {
     }
 
     await this.reloadCiphersAfterLocalChange();
-  }
-
-  private async loadCiphers(forceSync: boolean = true): Promise<void> {
-    if (this.isLoading) {
-      return;
-    }
-    const session = VaultViewModel.getSessionRevision();
-    const changeRevision = VaultChangeNotifier.getChangeRevision();
-    const isCurrent = (): boolean => this.isMounted && !this.needRelogin &&
-      session === VaultViewModel.getSessionRevision() && changeRevision === VaultChangeNotifier.getChangeRevision();
-    this.isLoading = true;
-    try {
-      let result = await this.viewModel.loadCiphers(forceSync, 'manual', false, isCurrent);
-      if (!isCurrent()) {
-        return;
-      }
-      if (!result && (this.viewModel.lastError as Error | null)?.message === 'vault_sync_empty_confirmation_required') {
-        const confirmation = await this.getUIContext().getPromptAction().showDialog({
-          title: $r('app.string.vault_empty_confirmation_title'),
-          message: $r('app.string.vault_empty_confirmation_message'),
-          buttons: [{ text: $r('app.string.common_cancel'), color: '#2777DA' },
-            { text: $r('app.string.common_confirm'), color: '#2777DA' }]
-        }).catch(() => null);
-        if (confirmation?.index !== 1 || !isCurrent()) {
-          return;
-        }
-        result = await this.viewModel.loadCiphers(true, 'manual', true, isCurrent);
-        if (!isCurrent()) {
-          return;
-        }
-      }
-      if (result) {
-        BackgroundErrorStore.clear('vault-sync');
-        AppToast.show(this.getUIContext(), $r('app.string.vault_refresh_success'));
-      } else if (this.viewModel.errorMessage !== undefined) {
-        AppErrorDialog.showError(this.getUIContext(), this.viewModel.lastError,
-          AppTextResolver.resource(this.viewModel.errorMessage));
-      } else {
-        AppErrorDialog.show(this.getUIContext(), $r('app.string.vault_refresh_failed'));
-      }
-      this.applyCurrentFilter();
-      this.refreshFilterOptions();
-      this.publishVaultData(result && forceSync);
-    } catch (error) {
-      if (this.isMounted && !this.needRelogin) {
-        AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.vault_refresh_failed'));
-      }
-    } finally {
-      this.isLoading = false;
-    }
-  }
-
-  /** 同一解锁会话只显示一次；页面消失或旧请求迟到时不补开。 */
-  private showReloginDialog(session: number): void {
-    if (!this.isMounted || this.needRelogin || session !== VaultViewModel.getSessionRevision() ||
-      !VaultViewModel.isSessionActive()) {
-      return;
-    }
-    this.needRelogin = true;
-    this.reloginSession = session;
-    BackgroundErrorStore.clear('vault-sync');
-    this.pendingProtectedAction = null;
-    this.passwordDialogController.close();
-    this.pendingDeleteCipher = null;
-    this.deleteConfirmController.close();
-    this.reloginDialogController.open();
-  }
-
-  /** 确认后停用登录状态并阻止旧同步写回，保留本地密码库供重新登录。 */
-  private async confirmRelogin(): Promise<boolean> {
-    const session = this.reloginSession;
-    if (!this.isMounted || !this.needRelogin || session !== VaultViewModel.getSessionRevision()) {
-      return true;
-    }
-    await CredentialStore.deactivate();
-    if (!this.isMounted || session !== VaultViewModel.getSessionRevision()) {
-      return true;
-    }
-    await VaultViewModel.prepareForLogout();
-    await WindowPrivacyUtil.applyForCurrentState();
-    if (this.isMounted && this.needRelogin && VaultViewModel.getSessionRevision() === session + 1 &&
-      !CredentialStore.isLoggedInSync()) {
-      this.onRelogin();
-    }
-    return true;
   }
 
   @Builder
@@ -517,7 +506,7 @@ struct VaultContent {
   @Builder
   refreshContent() {
     PullRefreshHeader({ phase: this.pullPhase, refreshing: this.isLoading,
-      syncedAt: this.viewModel.lastSuccessfulSyncAt })
+      syncedAt: this.viewModel.lastCheckedAt ?? this.viewModel.lastSuccessfulSyncAt })
   }
 
   /** 浮层和主列表复用主密码校验、菜单及选中态，操作前收起浮层。 */
@@ -527,14 +516,16 @@ struct VaultContent {
       cipher: cipher,
       isCurrentDetail: this.splitLayout && cipher.id === this.currentDetailId,
       dense: this.splitLayout,
-      onTap: () => { this.recentOpen = false; this.navigateToDetail(cipher); },
+      onTap: () => { if (!this.isLoading) { this.recentOpen = false; this.navigateToDetail(cipher); } },
       onCopyField: (field: CipherCopyField) => {
+        if (this.isLoading) { return; }
         this.recentOpen = false;
         this.requestProtectedAction(cipher, () => { void this.copyCipherField(cipher, field); });
       },
-      onEdit: () => { this.recentOpen = false; this.navigateToEdit(cipher); },
-      onDelete: () => { this.recentOpen = false; this.requestCipherDeletion(cipher); },
+      onEdit: () => { if (!this.isLoading) { this.recentOpen = false; this.navigateToEdit(cipher); } },
+      onDelete: () => { if (!this.isLoading) { this.recentOpen = false; this.requestCipherDeletion(cipher); } },
       onOpenUrl: () => {
+        if (this.isLoading) { return; }
         this.recentOpen = false;
         this.requestProtectedAction(cipher, () => { void this.openCipherUrl(cipher); });
       }
@@ -573,6 +564,7 @@ struct VaultContent {
           List() {
             ForEach(this.recentItems, (cipher: Cipher) => {
               ListItem() { this.cipherRow(cipher) }
+                .hitTestBehavior(this.isLoading ? HitTestMode.None : HitTestMode.Default)
             })
           }.width('100%').constraintSize({ maxHeight: this.recentMaxHeight })
             .transition(TransitionEffect.opacity(0).combine(TransitionEffect.translate({ y: -8 })))
@@ -585,37 +577,35 @@ struct VaultContent {
   listContent() {
     Stack() {
       List({ scroller: this.listScroller }) {
-        if (this.displayCiphers.length > 0 && this.showVaultSections()) {
+        if (this.displayCount > 0 && this.showVaultSections()) {
           ListItem() {
             Text($r('app.string.vault_all_items')).fontSize(16).fontWeight(FontWeight.Medium)
               .width('100%').textAlign(TextAlign.Start).padding({ left: 14, top: 8, bottom: 8 })
-          }.transition(SEARCH_TRANSITION)
+          }
         }
-        if (this.displayCiphers.length === 0) {
+        if (this.displayCount === 0) {
           ListItem() {
             this.emptyContent()
-          }.transition(SEARCH_TRANSITION)
+          }
         } else {
-          ForEach(this.displayCiphers, (cipher: Cipher) => {
-            ListItem() { this.cipherRow(cipher) }.transition(SEARCH_TRANSITION)
-          })
+          LazyForEach(this.listDataSource, (cipher: Cipher) => {
+            ListItem() { this.cipherRow(cipher) }
+              .hitTestBehavior(this.isLoading ? HitTestMode.None : HitTestMode.Default)
+          }, (cipher: Cipher) => this.listDataSource.keyFor(cipher))
         }
       }
       .width('100%')
       .height('100%')
+      .onAppear(() => { this.noteListRendered(); })
       .padding({ left: 16, right: 16 })
       // 空状态不额外占用标题和底部导航的高度，仍可下拉同步。
-      .contentEndOffset(this.displayCiphers.length > 0 ? this.bottomContentInset : 0)
-      .enableScrollInteraction(this.displayCiphers.length > 0)
+      .contentEndOffset(this.displayCount > 0 ? this.bottomContentInset : 0)
+      .enableScrollInteraction(this.displayCount > 0)
       .edgeEffect(EdgeEffect.None)
-      // 保持列表挂载，刷新时保留滚动位置并阻止操作旧条目。
-      .enabled(!this.isLoading)
+      // 刷新时保留滚动，只屏蔽密码行上的操作。
+      .enabled(!this.pullToRefreshEnabled || !this.isLoading)
       .animation(null)
-      .opacity(this.isLoading ? (this.pullToRefreshEnabled ? 0.45 : 0) : 1).animation(REFRESH_MOTION)
-      if (this.isLoading && !this.pullToRefreshEnabled) {
-        Column() { this.loadingContent() }
-          .width('100%').height('100%').transition(REFRESH_FADE)
-      }
+      .opacity(this.isLoading && this.pullToRefreshEnabled ? 0.45 : 1).animation(REFRESH_MOTION)
     }
     .width('100%').height('100%')
   }
@@ -640,6 +630,7 @@ struct VaultContent {
                     this.getUIContext().animateTo(SEARCH_MOTION, () => {
                       this.selectedType = value;
                       this.applyCurrentFilter();
+                      this.scrollListToTop();
                     });
                   }
                 })
@@ -649,14 +640,10 @@ struct VaultContent {
                 value: this.searchText,
                 placeholder: $r('app.string.vault_search_placeholder'),
               })
-                .onChange((value: string) => {
-                  this.getUIContext().animateTo(SEARCH_MOTION, () => {
-                    this.searchText = value;
-                    this.applyCurrentFilter();
-                  });
-                }
-              ).layoutWeight(1)
-              BackgroundErrorIndicator({ additionalSources: ['privacy-save', 'privacy-apply'] })
+                .onChange((value: string) => this.handleSearchChange(value))
+                .layoutWeight(1)
+              BackgroundErrorIndicator({ additionalSources: ['privacy-save', 'privacy-apply', 'anti-peep'] })
+
             }
             .id('vault_list_toolbar')
             .width('100%')
@@ -670,6 +657,7 @@ struct VaultContent {
                     this.selectedFolderId = folderId;
                     this.onFolderSelected(folderId);
                     this.applyCurrentFilter();
+                    this.scrollListToTop();
                   });
                 }
               })
@@ -683,7 +671,7 @@ struct VaultContent {
               .onStateChange((phase: RefreshStatus) => { this.pullPhase = phase; })
               .onRefreshing(() => {
                 if (!this.isLoading) {
-                  void this.loadCiphers(true);
+                  this.onRequestSync('manual');
                 }
               })
               .width('100%')
@@ -870,7 +858,7 @@ struct VaultContent {
       const detailViewModel = new CipherDetailViewModel();
       detailViewModel.symmetricKey = this.viewModel.symmetricKey;
       const detail = JSON.parse(JSON.stringify(cipher)) as Cipher;
-      return await detailViewModel.getCipherDetail(detail);
+      return await detailViewModel.getCipherDetail(detail, false, false);
     } catch (error) {
       const err = error as Error;
       Logger.error(`Failed to load cipher for quick action: ${err.message}`);
@@ -1069,7 +1057,35 @@ export struct VaultPage {
   @State selectedFolderId: string = ALL_FOLDERS;
   @State vaultDataRevision: number = 0;
   @State vaultActivationRevision: number = 0;
-  @State vaultManualRefreshRevision: number = 0;
+  @State private syncResultRevision: number = 0;
+  @State private vaultScrollToTopRevision: number = 0;
+  @State private totpScrollToTopRevision: number = 0;
+  @State private isLoading: boolean = false;
+  @State private fullSyncBusy: boolean = false;
+  private syncTicket: number = 0;
+  private syncChange: number = -1;
+  private syncSession: number = -1;
+  private lastMainNavigationTapAt: number = 0;
+  private lastMainNavigationTapTab: MainTab = MainTab.VAULT;
+  private isMounted: boolean = false;
+  private reloginSession: number = -1;
+  @State private needRelogin: boolean = false;
+  @State reloginTitle: ResourceStr = $r('app.string.vault_relogin_title');
+  @State reloginMessage: ResourceStr = $r('app.string.vault_relogin_message');
+  @State reloginConfirmText: ResourceStr = $r('app.string.common_confirm');
+  // 认证失效需要确认后结束会话，不能走只负责告知的普通错误框。
+  private reloginDialogController: CustomDialogController = new CustomDialogController({
+    builder: ConfirmDialog({
+      title: $reloginTitle,
+      message: $reloginMessage,
+      confirmText: $reloginConfirmText,
+      showCancel: false,
+      onConfirm: async (): Promise<boolean> => this.confirmRelogin()
+    }),
+    autoCancel: false,
+    alignment: DialogAlignment.Center,
+    customStyle: false
+  });
   @State sendRefreshRevision: number = 0;
   @State sendManualRefreshRevision: number = 0;
   private isPc: boolean = FormFactorUtil.isPc();
@@ -1136,10 +1152,16 @@ export struct VaultPage {
 
   /** 首次 build 前选定布局，避免先挂载紧凑列表再切换到分栏。 */
   aboutToAppear(): void {
+    this.isMounted = true;
     this.activeSplitView = this.isSplitView;
   }
 
   aboutToDisappear(): void {
+    this.isMounted = false;
+    this.resetMainNavigationTap();
+    this.syncTicket++;
+    this.syncChange = -1;
+    this.reloginDialogController.close();
     this.cipherTypeDialogController.close();
     DetailRouter.unregisterCloseHandler(this.closeDetailHandler);
     QuickEntryManager.unregisterNavigationHandler(this.quickEntryHandler);
@@ -1180,6 +1202,9 @@ export struct VaultPage {
   /** 单栏交给 Tabs 横滑；分栏只对本次内容替换做交叉淡化，不排队延迟导航。 */
   private switchTabContent(tab: MainTab): void {
     this.vaultRecentOpen = false;
+    if (this.selectedMainTab !== tab) {
+      this.resetMainNavigationTap();
+    }
     if (this.activeSplitView) {
       this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
         this.selectedMainTab = tab;
@@ -1190,6 +1215,7 @@ export struct VaultPage {
   }
 
   private selectTab(tab: MainTab): void {
+    this.handleMainNavigationClick(tab);
     if (this.selectedMainTab === tab) {
       return;
     }
@@ -1204,6 +1230,33 @@ export struct VaultPage {
       return;
     }
     this.switchTabContent(tab);
+  }
+
+  /** 连续双击当前密码库或 TOTP 导航项时分别通知对应列表回顶。 */
+  private handleMainNavigationClick(tab: MainTab): void {
+    if ((tab !== MainTab.VAULT && tab !== MainTab.TOTP) || this.selectedMainTab !== tab) {
+      this.resetMainNavigationTap();
+      return;
+    }
+    const now = Date.now();
+    const elapsed = now - this.lastMainNavigationTapAt;
+    if (this.lastMainNavigationTapAt > 0 && this.lastMainNavigationTapTab === tab &&
+      elapsed >= 0 && elapsed <= MAIN_NAVIGATION_DOUBLE_TAP_WINDOW_MS) {
+      this.resetMainNavigationTap();
+      if (tab === MainTab.VAULT) {
+        this.vaultScrollToTopRevision++;
+      } else {
+        this.totpScrollToTopRevision++;
+      }
+      return;
+    }
+    this.lastMainNavigationTapAt = now;
+    this.lastMainNavigationTapTab = tab;
+  }
+
+  /** 页面或布局切换后丢弃未完成的双击计时。 */
+  private resetMainNavigationTap(): void {
+    this.lastMainNavigationTapAt = 0;
   }
 
   private getTabByIndex(index: number): MainTab {
@@ -1229,6 +1282,7 @@ export struct VaultPage {
         actions.push({ value: $r('app.string.common_refresh'), icon: $r('app.media.icon_restore'),
           action: () => this.refreshVault() });
       }
+
       return actions;
     }
     if (this.selectedMainTab === MainTab.SHARE) {
@@ -1260,7 +1314,117 @@ export struct VaultPage {
   }
 
   private refreshVault(): void {
-    this.vaultManualRefreshRevision++;
+    if (!this.isLoading) { void this.startVaultSync('manual'); }
+  }
+
+  /** 同步属于整个密码库页面，列表随断点或页签重建不改变请求的有效性。 */
+  private async startVaultSync(source: string): Promise<void> {
+    if (!this.isMounted || this.needRelogin || !VaultViewModel.isSessionActive() || AutoLockUtil.hasTimedOut()) {
+      return;
+    }
+    const session = VaultViewModel.getSessionRevision();
+    const change = VaultChangeNotifier.getChangeRevision();
+    const background = source === 'background';
+    const full = source === 'force_full';
+    if (this.syncChange === change && this.syncSession === session) {
+      // 普通刷新可等待正在进行的后台同步；强制刷新由 VM 串行执行完整请求。
+      if (!full || this.fullSyncBusy) {
+        if (!background && !this.isLoading) { this.isLoading = true; }
+        return;
+      }
+    }
+    const ticket = ++this.syncTicket;
+    this.syncChange = change;
+    this.syncSession = session;
+    this.isLoading = !background;
+    this.fullSyncBusy = full;
+    const isCurrent = (): boolean => this.isMounted && !this.needRelogin &&
+      session === VaultViewModel.getSessionRevision() && change === VaultChangeNotifier.getChangeRevision();
+    const model = new VaultViewModel();
+    try {
+      const cached = this.getCurrentVaultList();
+      if (cached) { model.restoreLoadedListState(cached); }
+      model.onReLoginRequired = () => this.showReloginDialog(session);
+      let result = background ? await model.syncCiphersInBackground(isCurrent) :
+        await model.loadCiphers(true, source, false, isCurrent);
+      if (!isCurrent() || ticket !== this.syncTicket) { return; }
+      if (!result && this.isLoading && (model.lastError as Error | null)?.message === 'vault_sync_empty_confirmation_required') {
+        const confirmation = await this.getUIContext().getPromptAction().showDialog({
+          title: $r('app.string.vault_empty_confirmation_title'),
+          message: $r('app.string.vault_empty_confirmation_message'),
+          buttons: [{ text: $r('app.string.common_cancel'), color: '#2777DA' },
+            { text: $r('app.string.common_confirm'), color: '#2777DA' }]
+        }).catch(() => null);
+        if (confirmation?.index !== 1 || !isCurrent() || ticket !== this.syncTicket) { return; }
+        result = await model.loadCiphers(true, source, true, isCurrent);
+        if (!isCurrent() || ticket !== this.syncTicket) { return; }
+      }
+      if (result) {
+        BackgroundErrorStore.clear('vault-sync');
+        if (this.isLoading) {
+          AppToast.show(this.getUIContext(), $r('app.string.vault_refresh_success'));
+        }
+      } else if (!this.isLoading) {
+        if (model.errorMessage) {
+          BackgroundErrorStore.setError('vault-sync', model.lastError, $r('app.string.vault_background_sync_failed'));
+        }
+      } else if (model.errorMessage !== undefined) {
+        AppErrorDialog.showError(this.getUIContext(), model.lastError, AppTextResolver.resource(model.errorMessage));
+      } else {
+        AppErrorDialog.show(this.getUIContext(), $r('app.string.vault_refresh_failed'));
+      }
+      const code = (model.lastError as Error | null)?.message;
+      if (result || code === 'vault_decryption_partial' || code === 'vault_decryption_failed') {
+        this.updateVaultData(model, result);
+        this.syncResultRevision++;
+      }
+    } catch (error) {
+      if (isCurrent() && ticket === this.syncTicket) {
+        if (this.isLoading) {
+          AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.vault_refresh_failed'));
+        } else {
+          BackgroundErrorStore.setError('vault-sync', error as Object, $r('app.string.vault_background_sync_failed'));
+        }
+      }
+    } finally {
+      model.onReLoginRequired = undefined;
+      if (ticket === this.syncTicket) {
+        this.syncChange = -1;
+        this.isLoading = false;
+        this.fullSyncBusy = false;
+      }
+    }
+  }
+
+  /** 同一解锁会话只显示一次；页面消失或旧请求迟到时不补开。 */
+  private showReloginDialog(session: number): void {
+    if (!this.isMounted || this.needRelogin || session !== VaultViewModel.getSessionRevision() ||
+      !VaultViewModel.isSessionActive()) {
+      return;
+    }
+    this.needRelogin = true;
+    this.reloginSession = session;
+    BackgroundErrorStore.clear('vault-sync');
+    this.reloginDialogController.open();
+  }
+
+  /** 确认后停用登录状态并阻止旧同步写回，保留本地密码库供重新登录。 */
+  private async confirmRelogin(): Promise<boolean> {
+    const session = this.reloginSession;
+    if (!this.isMounted || !this.needRelogin || session !== VaultViewModel.getSessionRevision()) {
+      return true;
+    }
+    await CredentialStore.deactivate();
+    if (!this.isMounted || session !== VaultViewModel.getSessionRevision()) {
+      return true;
+    }
+    await VaultViewModel.prepareForLogout();
+    await WindowPrivacyUtil.applyForCurrentState();
+    if (this.isMounted && this.needRelogin && VaultViewModel.getSessionRevision() === session + 1 &&
+      !CredentialStore.isLoggedInSync()) {
+      this.logout();
+    }
+    return true;
   }
 
   private updateVaultData(model: VaultViewModel, synced: boolean): void {
@@ -1336,6 +1500,15 @@ export struct VaultPage {
 
   /** 锁定和换号时不保留列表快照。 */
   private clearLoadedVaultList(): void {
+    this.resetMainNavigationTap();
+    this.syncTicket++;
+    this.syncChange = -1;
+    this.isLoading = false;
+    this.fullSyncBusy = false;
+    if (VaultViewModel.isSessionActive()) {
+      this.needRelogin = false;
+      this.reloginDialogController.close();
+    }
     this.vaultRecentOpen = false;
     this.loadedVaultList = null;
     this.loadedVaultSynced = false;
@@ -1365,6 +1538,7 @@ export struct VaultPage {
     if (this.isSplitView === this.activeSplitView) {
       return;
     }
+    this.resetMainNavigationTap();
     // 尺寸变化不弹出离开确认；不能安全迁移时，等详情页处理完当前操作再切换。
     // 注意：断点变化源自 Index.onAreaChange（处于渲染流水线中），同步改 @State 会被
     // 判为 "changed during render" 而丢弃，故延迟到当前帧结束后执行
@@ -1457,13 +1631,17 @@ export struct VaultPage {
       bottomContentInset: bottomContentInset,
       splitLayout: this.activeSplitView,
       quietInitialLoad: this.vaultDataSession === VaultViewModel.getSessionRevision(),
+      scrollToTopRevision: this.vaultScrollToTopRevision,
       currentDetailId: this.currentDetailId,
       activationRevision: this.vaultActivationRevision,
-      manualRefreshRevision: this.vaultManualRefreshRevision,
+      isLoading: this.isLoading,
+      needRelogin: this.needRelogin,
+      syncResultRevision: this.syncResultRevision,
+      onRequestSync: (source: string) => { void this.startVaultSync(source); },
       pullToRefreshEnabled: !this.isPc,
       getLoadedVaultList: () => this.getCurrentVaultList(),
       takeSyncedLayout: (): boolean => {
-        const ready = this.layoutSyncReady;
+        const ready = this.layoutSyncReady || this.syncChange === VaultChangeNotifier.getChangeRevision();
         this.layoutSyncReady = false;
         return ready;
       },
@@ -1475,9 +1653,6 @@ export struct VaultPage {
       },
       onCipherDeleted: (cipherId: string) => {
         this.handleCipherDeleted(cipherId);
-      },
-      onRelogin: () => {
-        this.logout();
       }
     })
   }
@@ -1531,6 +1706,7 @@ export struct VaultPage {
       symmetricKey: this.sharedSymmetricKey,
       isActive: this.selectedMainTab === MainTab.TOTP,
       dataRevision: this.vaultDataRevision,
+      scrollToTopRevision: this.totpScrollToTopRevision,
       onNavigateToDetail: (params: CipherDetailParams) => {
         this.navigateToCipherDetail(params);
       }
@@ -1551,48 +1727,65 @@ export struct VaultPage {
     }.width('100%').height('100%').clip(true)
   }
 
+  /** PC 单栏和分栏共用同一个可显示进度的刷新按钮。 */
+  @Builder
+  private listTitleBar(tab: MainTab) {
+    Row() {
+      Text(this.getTitle(tab)).fontSize(24).fontWeight(FontWeight.Medium).layoutWeight(1)
+      if (tab === MainTab.VAULT && this.canShowRecent()) {
+        AdaptiveIconButton({
+          icon: $r('app.media.icon_history'), accessibilityLabel: $r('app.string.vault_recent_items'),
+          barWidth: 40, barHeight: 40, contentPadding: 0, barBottomMargin: 0, translucent: true,
+          onButtonClick: () => this.toggleRecent()
+        }).id('vault_recent_button').margin({ right: this.isPc ? 8 : 0 })
+      }
+      if (this.isPc && tab === MainTab.VAULT && this.canShowRecent()) {
+        Button({ type: ButtonType.Circle }) {
+          if (this.isLoading) {
+            LoadingProgress().width(20).height(20).color($r('sys.color.icon_secondary'))
+          } else {
+            Image($r('app.media.icon_restore')).width(20).height(20)
+              .fillColor($r('sys.color.icon_primary')).accessibilityLevel('no')
+          }
+        }
+        .id('vault_refresh_button').width(40).height(40).padding(0)
+        .backgroundColor($r('app.color.translucent_button_background'))
+        .accessibilityText(this.isLoading ? $r('app.string.common_refreshing') : $r('app.string.common_refresh'))
+        .enabled(!this.isLoading)
+        .onClick(() => this.refreshVault())
+      } else if (this.isPc && tab === MainTab.SEND) {
+        AdaptiveIconButton({
+          icon: $r('app.media.icon_restore'),
+          accessibilityLabel: $r('app.string.common_refresh'),
+          barWidth: 40,
+          barHeight: 40,
+          contentPadding: 0,
+          barBottomMargin: 0,
+          translucent: true,
+          onButtonClick: () => { this.sendManualRefreshRevision++; }
+        })
+      }
+      if (tab === MainTab.SHARE || tab === MainTab.GENERATOR) {
+        Image($r('app.media.icon_history'))
+          .width(24)
+          .height(24)
+          .accessibilityText($r('app.string.common_history'))
+          .onClick(() => {
+            const name = tab === MainTab.SHARE ?
+              EntryRouter.ShareHistoryPage : EntryRouter.GeneratorHistoryPage;
+            this.openDetail(name);
+          })
+      }
+    }
+    .height(56)
+    .padding({ left: 16, right: 16 })
+  }
+
   @Builder
   private splitTabContent(tab: MainTab) {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        Row() {
-          Text(this.getTitle(tab)).fontSize(24).fontWeight(FontWeight.Medium).layoutWeight(1)
-          if (tab === MainTab.VAULT && this.canShowRecent()) {
-            AdaptiveIconButton({
-              icon: $r('app.media.icon_history'), accessibilityLabel: $r('app.string.vault_recent_items'),
-              barWidth: 40, barHeight: 40, contentPadding: 0, barBottomMargin: 0, translucent: true,
-              onButtonClick: () => this.toggleRecent()
-            }).id('vault_recent_button').margin({ right: this.isPc ? 8 : 0 })
-          }
-          if (this.isPc && (tab === MainTab.SEND || (tab === MainTab.VAULT && this.sharedSymmetricKey.length > 0))) {
-            AdaptiveIconButton({
-              icon: $r('app.media.icon_restore'),
-              accessibilityLabel: $r('app.string.common_refresh'),
-              barWidth: 40,
-              barHeight: 40,
-              contentPadding: 0,
-              barBottomMargin: 0,
-              translucent: true,
-              onButtonClick: () => {
-                if (tab === MainTab.SEND) { this.sendManualRefreshRevision++; }
-                else { this.refreshVault(); }
-              }
-            })
-          }
-          if (tab === MainTab.SHARE || tab === MainTab.GENERATOR) {
-            Image($r('app.media.icon_history'))
-              .width(24)
-              .height(24)
-              .accessibilityText($r('app.string.common_history'))
-              .onClick(() => {
-                const name = tab === MainTab.SHARE ?
-                  EntryRouter.ShareHistoryPage : EntryRouter.GeneratorHistoryPage;
-                this.openDetail(name);
-              })
-          }
-        }
-        .height(56)
-        .padding({ left: 16, right: 16 })
+        this.listTitleBar(tab)
 
         Column() {
           if (tab === MainTab.VAULT) {
@@ -1607,6 +1800,8 @@ export struct VaultPage {
             Sure2SharePage()
           } else {
             SettingsPage({
+              fullSyncBusy: this.fullSyncBusy,
+              onForceFullSync: () => { void this.startVaultSync('force_full'); },
               isActive: true,
               onLockVault: () => this.lockVault(),
               onLogout: () => this.logout()
@@ -1655,7 +1850,7 @@ export struct VaultPage {
     .menus(this.getTitleMenu())
     .titleMode(NavigationTitleMode.Mini)
     .hideBackButton(true)
-    .hideTitleBar(this.activeSplitView, false)
+    .hideTitleBar(this.activeSplitView || (this.isPc && this.selectedMainTab === MainTab.VAULT), false)
     .onNavBarStateChange((visible: boolean) => {
       if (visible && !this.activeSplitView && this.detailStack.size() === 0) {
         this.vaultActivationRevision++;
@@ -1684,7 +1879,12 @@ export struct VaultPage {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Tabs({ barPosition: BarPosition.End, index: this.selectedMainTab, controller: this.tabsController }) {
         TabContent() {
-          this.vaultContent(COMPACT_TAB_CONTENT_INSET + VAULT_ADD_BUTTON_INSET)
+          Column() {
+            if (this.isPc) { this.listTitleBar(MainTab.VAULT) }
+            Column() {
+              this.vaultContent(COMPACT_TAB_CONTENT_INSET + VAULT_ADD_BUTTON_INSET)
+            }.width('100%').layoutWeight(1)
+          }.width('100%').height('100%')
         }
         .tabBar(this.tabBarStyle(MainTab.VAULT, 'main_tab_vault'))
         TabContent() {
@@ -1705,6 +1905,8 @@ export struct VaultPage {
         .tabBar(this.tabBarStyle(MainTab.SHARE, 'main_tab_share'))
         TabContent() {
           SettingsPage({
+            fullSyncBusy: this.fullSyncBusy,
+            onForceFullSync: () => { void this.startVaultSync('force_full'); },
             bottomContentInset: COMPACT_TAB_CONTENT_INSET,
             isActive: this.selectedMainTab === MainTab.SETTINGS,
             onLockVault: () => {
@@ -1724,9 +1926,14 @@ export struct VaultPage {
       .barHeight(72)
       .barBackgroundColor($r('app.color.menu_background_color'))
       .scrollable(true)
+      .onTabBarClick((index: number) => { this.handleMainNavigationClick(this.getTabByIndex(index)); })
       .onChange((index: number) => {
         this.vaultRecentOpen = false;
-        this.selectedMainTab = this.getTabByIndex(index);
+        const tab = this.getTabByIndex(index);
+        if (this.selectedMainTab !== tab) {
+          this.resetMainNavigationTap();
+        }
+        this.selectedMainTab = tab;
       })
       .width('100%')
       .height('100%')

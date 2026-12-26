@@ -25,6 +25,24 @@ export interface VaultLoadCounts {
   itemUnwrapFailureCount: number;
   fieldAuthFailureCount: number;
   fieldDecryptFailureCount: number;
+  folderTotalCount: number;
+  folderSuccessCount: number;
+  folderFailureCount: number;
+  folderMacFailureCount: number;
+  firstErrorObject: string;
+}
+
+/** 单个阶段的耗时，不含条目内容。 */
+interface VaultStageEvent {
+  eventType: string;
+  schemaVersion: number;
+  operationId: string;
+  source: string;
+  stage: string;
+  durationMs: number;
+  itemCount?: number;
+  /** 缓存未命中等阶段事件的稳定原因码，不包含凭据或用户数据。 */
+  reason?: string;
 }
 
 /** 只输出经过筛选的诊断字段，避免原始异常或凭据进入导出日志。 */
@@ -38,6 +56,23 @@ export interface VaultDiagnosticEvent {
   source: string;
   startedAt: number;
   durationMs: number;
+  /** 按同步阶段记录耗时，未进入的阶段不输出。 */
+  syncMode?: string;
+  changedCount?: number;
+  removedCount?: number;
+  fetchMs?: number;
+  /** 账户版本请求耗时，包含在 fetchMs 内。 */
+  revisionMs?: number;
+  /** /sync 下载耗时，包含在 fetchMs 内。 */
+  syncFetchMs?: number;
+  /** 快照字段解密校验耗时，包含在 validationMs 内。 */
+  snapshotDecryptMs?: number;
+  validationMs?: number;
+  writeMs?: number;
+  /** 本地读库耗时，不含解密。 */
+  databaseReadMs?: number;
+  /** 条目解密总耗时。 */
+  decryptMs?: number;
   result: string;
   phase: string;
   failureCode: string;
@@ -47,6 +82,8 @@ export interface VaultDiagnosticEvent {
   committed: boolean;
   lastSuccessfulSyncAt: number | null;
   cacheOwnerStatus: string;
+  warningCode: string;
+  firstErrorObject: string;
   counts: VaultLoadCounts | null;
 }
 
@@ -78,7 +115,12 @@ export class VaultDiagnostics {
       itemFormatFailureCount: 0,
       itemUnwrapFailureCount: 0,
       fieldAuthFailureCount: 0,
-      fieldDecryptFailureCount: 0
+      fieldDecryptFailureCount: 0,
+      folderTotalCount: 0,
+      folderSuccessCount: 0,
+      folderFailureCount: 0,
+      folderMacFailureCount: 0,
+      firstErrorObject: ''
     };
   }
 
@@ -110,6 +152,7 @@ export class VaultDiagnostics {
   }
 
   static recordCipherFailure(counts: VaultLoadCounts, cipher: Cipher, phase: string, error: Object): void {
+    VaultDiagnostics.recordFirstErrorObject(counts, 'cipher');
     counts.failedCount++;
     if (cipher.organizationId) {
       counts.organizationFailureCount++;
@@ -133,6 +176,20 @@ export class VaultDiagnostics {
       counts.fieldAuthFailureCount++;
     } else {
       counts.fieldDecryptFailureCount++;
+    }
+  }
+
+  static recordFolderFailure(counts: VaultLoadCounts, error: Object): void {
+    counts.folderFailureCount++;
+    if (error instanceof Error && error.message.includes('MAC verification failed')) {
+      counts.folderMacFailureCount++;
+    }
+    VaultDiagnostics.recordFirstErrorObject(counts, 'folder');
+  }
+
+  static recordFirstErrorObject(counts: VaultLoadCounts, category: string): void {
+    if (!counts.firstErrorObject) {
+      counts.firstErrorObject = category;
     }
   }
 
@@ -165,6 +222,9 @@ export class VaultDiagnostics {
 
   static syncFailureCode(error: Object): string {
     const requestError = error as LoginRequestError;
+    if (requestError.message === 'vault_user_key_changed') {
+      return 'USER_KEY_STATE_CHANGED';
+    }
     if (requestError.response?.status === 401 || requestError.message === 'auth_session_expired') {
       return 'AUTH_REQUIRED';
     }
@@ -190,6 +250,26 @@ export class VaultDiagnostics {
   }
 
   static log(event: VaultDiagnosticEvent): void {
+    Logger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
+  }
+
+  /** 阶段一结束就记录，不等整次同步或解密完成。只写耗时、数量和稳定原因码。 */
+  static logStage(operationId: string, source: string, stage: string, durationMs: number, itemCount: number = -1,
+    reason: string = ''): void {
+    const event: VaultStageEvent = {
+      eventType: 'vault_stage',
+      schemaVersion: 1,
+      operationId: operationId,
+      source: source,
+      stage: stage,
+      durationMs: durationMs
+    };
+    if (itemCount >= 0) {
+      event.itemCount = itemCount;
+    }
+    if (reason.length > 0) {
+      event.reason = reason;
+    }
     Logger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
   }
 

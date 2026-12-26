@@ -14,10 +14,16 @@ concurrency:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: arm64
+            abi: arm64-v8a
+          - architecture: x64
+            abi: x86_64
     runs-on: ubuntu-22.04
     timeout-minutes: 45
-    outputs:
-      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,6 +79,31 @@ jobs:
         run: |
           set -euo pipefail
           cp build-profile.example.json5 build-profile.json5
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          profile = pathlib.Path('entry/build-profile.json5')
+          source = profile.read_text(encoding='utf-8')
+          abi = os.environ['OHOS_BUILD_ABI']
+          excluded_abi = {'arm64-v8a': 'x86_64', 'x86_64': 'arm64-v8a'}[abi]
+          if re.search(r'["\']nativeLib["\']\s*:', source):
+              raise SystemExit('Refusing to replace existing nativeLib configuration')
+          updated, abi_count = re.subn(
+              r'("abiFilters"\s*:\s*)\[[^\]]*\]',
+              lambda match: match.group(1) + json.dumps([abi]),
+              source,
+          )
+          # The vendored HAR carries both ABIs even when CMake builds only one.
+          native_lib = json.dumps({'filter': {'excludes': [f'**/{excluded_abi}/*.so']}})
+          updated, build_count = re.subn(
+              r'"buildOption"\s*:\s*\{',
+              lambda match: match.group(0) + f'\n    "nativeLib": {native_lib},',
+              updated,
+          )
+          if abi_count != 1 or build_count != 1:
+              raise SystemExit('Expected one buildOption and one abiFilters in the entry build profile')
+          profile.write_text(updated, encoding='utf-8')
+          print('Building native ABI: ' + abi + ', excluding packaged ABI: ' + excluded_abi)
+          PY
           npm config set registry https://repo.huaweicloud.com/repository/npm/
           npm config set @ohos:registry https://repo.harmonyos.com/npm/
           ohpm config set registry https://ohpm.openharmony.cn/ohpm/
@@ -81,15 +112,18 @@ jobs:
           # Use the official public CLT wrapper directly; devecocli's Linux
           # integration requires the separately distributed CLT 26 or later.
           hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=release --no-daemon
+        env:
+          OHOS_BUILD_ABI: ${{ matrix.abi }}
 
       - name: Verify and package HAP
-        id: package
-        run: python3 .github/scripts/package-release.py --output "$RUNNER_TEMP/release-artifacts"
+        run: python3 .github/scripts/package-release.py --architecture "$RELEASE_ARCHITECTURE" --output "$RUNNER_TEMP/release-artifacts"
+        env:
+          RELEASE_ARCHITECTURE: ${{ matrix.architecture }}
 
       - name: Upload HAP and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openharmony-release-${{ github.sha }}
+          name: openharmony-release-${{ github.sha }}-${{ matrix.architecture }}
           path: ${{ runner.temp }}/release-artifacts/*
           if-no-files-found: error
           retention-days: 14
@@ -109,19 +143,32 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: openharmony-release-${{ github.sha }}
+          pattern: openharmony-release-${{ github.sha }}-*
+          merge-multiple: true
           path: release
 
       - name: Publish OpenHarmony release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ needs.build.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
+          RELEASE_VERSION="${GITHUB_REF_NAME#oh-v}"
           notes_file=".github/release-notes/$RELEASE_VERSION.md"
           test -s "$notes_file"
+          shopt -s nullglob
+          arm64_hap=(release/*-arm64-release-unsigned.hap)
+          x64_hap=(release/*-x64-release-unsigned.hap)
+          if (( ${#arm64_hap[@]} != 1 || ${#x64_hap[@]} != 1 )); then
+            echo "Expected one arm64 and one x64 HAP in release assets" >&2
+            exit 1
+          fi
+          for hap in "${arm64_hap[0]}" "${x64_hap[0]}"; do
+            checksum="${hap}.sha256"
+            test -f "$checksum"
+            (cd release && sha256sum --check "$(basename "$checksum")")
+          done
           gh release create "$GITHUB_REF_NAME" release/* \
             --verify-tag --target "$GITHUB_SHA" --latest=true \
             --title "OpenHarmony $RELEASE_VERSION" --notes-file "$notes_file"

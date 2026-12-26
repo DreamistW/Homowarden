@@ -16,6 +16,7 @@ export struct TotpListPage {
   @Prop symmetricKey: string = '';
   @Prop @Watch('handleActiveChanged') isActive: boolean = false;
   @Prop @Watch('handleDataRevisionChanged') dataRevision: number = 0;
+  @Prop @Watch('handleScrollToTop') scrollToTopRevision: number = 0;
   @StorageLink('vaultAccessRevision') @Watch('handleAccessRevisionChanged') accessRevision: number = 0;
   onNavigateToDetail: (params: CipherDetailParams) => void = () => {};
   @State viewModel: TotpListViewModel = new TotpListViewModel();
@@ -27,6 +28,7 @@ export struct TotpListPage {
   @State passwordError: ResourceStr = '';
   @State pendingCipher: Cipher | null = null;
   private timerId: number = -1;
+  private listScroller: ListScroller = new ListScroller();
   private loadedRevision: number = -1;
   private loadGeneration: number = 0;
   private passwordDialogController: CustomDialogController = new CustomDialogController({
@@ -109,6 +111,14 @@ export struct TotpListPage {
   private applyCurrentFilter(): void {
     this.viewModel.filterCiphers(this.searchText);
     this.displayCiphers = this.viewModel.filteredCiphers.slice();
+  }
+
+  /** 仅在活动列表已加载且有结果时响应导航双击回顶。 */
+  private handleScrollToTop(): void {
+    if (!this.isActive || this.isLoading || this.displayCiphers.length === 0) {
+      return;
+    }
+    this.listScroller.scrollToIndex(0, true);
   }
 
   private startTimer(): void {
@@ -207,7 +217,7 @@ export struct TotpListPage {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 12 }) {
+        List({ space: 12, scroller: this.listScroller }) {
           if (this.displayCiphers.length === 0) {
             ListItem() {
               Column() {
