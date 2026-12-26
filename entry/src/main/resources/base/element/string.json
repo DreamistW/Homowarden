@@ -1,5 +1,8 @@
 {
   "string": [
+    {"name":"settings_add_desktop_widget","value":"Add desktop widget"},
+    {"name":"settings_source_repository","value":"Open source repository"},
+    {"name":"error_open_widget_manager","value":"Unable to open the widget manager"},
     {"name":"common_release_to_refresh","value":"Release to refresh"},
     {"name":"vault_last_sync","value":"Last sync: %1$s"},
     {"name":"vault_no_sync","value":"Not synced yet"},

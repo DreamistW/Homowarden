@@ -14,6 +14,7 @@ import {
   ServerType
 } from '../utils/Constants';
 import { bundleManager, common, Want } from '@kit.AbilityKit';
+import { formInfo, formProvider } from '@kit.FormKit';
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
@@ -367,6 +368,8 @@ export struct SettingsPage {
                 .onClick(() => { this.logout(); }).margin({ top: 12 })
             }
             CipherSection({ title: $r('app.string.settings_tools'), titleIcon: $r('app.media.icon_settings') }) {
+              this.actionRow($r('app.string.settings_add_desktop_widget'), 'settings_add_widget',
+                () => { this.openDesktopWidgetManager(); })
               this.actionRow($r('app.string.transfer_import_title'), 'settings_import_data',
                 () => { this.importDialogController.open(); })
               this.actionRow($r('app.string.transfer_export_title'), 'settings_export_data',
@@ -411,6 +414,9 @@ export struct SettingsPage {
               .width('100%')
               .padding({ top: 12, bottom: 12 })
 
+              this.actionRow($r('app.string.settings_source_repository'), 'settings_repository',
+                () => { this.openWebsite('https://gitee.com/yume-w/Homowarden'); })
+
             }
 
             Row()
@@ -445,6 +451,44 @@ export struct SettingsPage {
     } catch (err) {
       Logger.error(`Failed to open email. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_unknown'));
+    }
+  }
+
+  /** 通过系统链接处理器打开开源仓库。 */
+  private openWebsite(uri: string): void {
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      if (!context) {
+        AppErrorDialog.show(this.getUIContext(), $r('app.string.error_open_website'));
+        return;
+      }
+      const want: Want = { uri };
+      context.startAbility(want).catch((err: Error) => {
+        Logger.error(`Failed to open website. Error: ${err.message}`);
+        AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_website'));
+      });
+    } catch (err) {
+      Logger.error(`Failed to open website. Error: ${JSON.stringify(err)}`);
+      AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_website'));
+    }
+  }
+
+  /** 拉起现有 2×2 快捷卡片的系统添加页面。 */
+  private openDesktopWidgetManager(): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      formProvider.openFormManager({
+        bundleName: context.abilityInfo.bundleName,
+        abilityName: 'EntryFormAbility',
+        parameters: {
+          [formInfo.FormParam.DIMENSION_KEY]: formInfo.FormDimension.Dimension_2_2,
+          [formInfo.FormParam.NAME_KEY]: 'HomowardenQuickAccessSquare',
+          [formInfo.FormParam.MODULE_NAME_KEY]: 'entry'
+        }
+      });
+    } catch (err) {
+      Logger.error(`Failed to open desktop widget manager. Error: ${JSON.stringify(err)}`);
+      AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_widget_manager'));
     }
   }
 
