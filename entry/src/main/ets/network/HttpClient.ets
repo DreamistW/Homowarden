@@ -34,7 +34,8 @@ const DIAGNOSTIC_AUTH_PATHS: Array<string> = [
   '/accounts/prelogin',
   '/connect/token',
   '/two-factor/send-email-login',
-  '/accounts/resend-new-device-otp'
+  '/accounts/resend-new-device-otp',
+  '/auth-requests/pending'
 ];
 const MAX_DIAGNOSTIC_BODY_LENGTH = 8 * 1024;
 
