@@ -11,6 +11,7 @@ import { BreakpointUtil } from '../utils/BreakpointUtil';
 import { VaultChangeNotifier } from '../utils/VaultChangeNotifier';
 import { FormFactorUtil } from '../utils/FormFactorUtil';
 import { LogExportService } from '../utils/LogExportService';
+import { FormIdStore } from '../utils/FormIdStore';
 import { CredentialStore } from '../utils/CredentialStore';
 import { QuickEntryManager } from '../utils/QuickEntryManager';
 import { AppearanceUtil } from '../utils/AppearanceUtil';
@@ -52,6 +53,7 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     QuickEntryManager.handleWant(want);
     LogExportService.initialize(this.context);
+    void FormIdStore.refreshAllForms(this.context);
     // 页面创建前先注册全局状态，确保后续 @StorageLink 可以稳定订阅
     LocaleState.initialize();
     try {
