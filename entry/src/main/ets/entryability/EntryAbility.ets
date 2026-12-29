@@ -291,6 +291,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    AppStorage.setOrCreate('deviceLoginAppForeground', true);
     AppearanceUtil.syncSystemLanguage();
     // 等待凭据就绪后按实际登录状态刷新菜单，覆盖冷启动及后台返回的场景。
     void CredentialStore.initialize(this.context).then(() => {
@@ -302,6 +303,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    // 关闭设备登录确认，防止应用进入后台后继续处理旧请求。
+    AppStorage.setOrCreate('deviceLoginAppForeground', false);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }
 

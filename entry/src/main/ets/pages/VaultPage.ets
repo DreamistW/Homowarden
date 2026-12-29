@@ -2,6 +2,10 @@ import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { BackgroundErrorStore } from '../utils/BackgroundErrorStore';
 import { BackgroundErrorIndicator } from '../component/BackgroundErrorIndicator';
 import { AppErrorDialog } from '../utils/AppErrorDialog';
+import { DeviceLoginRequestDialog } from '../component/DeviceLoginRequestDialog';
+import {
+  DeviceLoginRequest, DeviceLoginRequestApi, isDeviceLoginRequestExpired
+} from '../network/DeviceLoginRequestApi';
 import { CredentialStore } from '../utils/CredentialStore';
 import { RecentCipherStore } from '../utils/RecentCipherStore';
 import { EntryRouter } from '../../../../EntryRouter';
@@ -62,6 +66,10 @@ const MAIN_NAVIGATION_DOUBLE_TAP_WINDOW_MS = 350;
 const VAULT_ADD_BUTTON_INSET = 74;
 /** 分栏为新建按钮及底部边距预留 74 vp；PC 额外预留刷新按钮的 66 vp。 */
 const SPLIT_SEND_CONTENT_INSET = 74;
+
+const EMPTY_DEVICE_LOGIN_REQUEST: DeviceLoginRequest = {
+  id: '', deviceType: '', ipAddress: '', creationDate: '', fingerprint: '', publicKey: ''
+};
 
 @Builder
 export function VaultPageBuilder() {
@@ -1048,8 +1056,8 @@ export struct VaultPage {
   @StorageLink('localeRevision') localeRevision: number = 0;
   @StorageLink('isSplitView') @Watch('handleSplitViewChange') isSplitView: boolean = false;
   @StorageLink('activeSplitView') activeSplitView: boolean = false;
-  @StorageProp('vaultSessionRevision') @Watch('clearLoadedVaultList') sessionRevision: number = 0;
-  @State selectedMainTab: MainTab = MainTab.VAULT;
+  @StorageProp('vaultSessionRevision') @Watch('handleVaultSessionRevisionChanged') sessionRevision: number = 0;
+  @State @Watch('handleMainTabChanged') selectedMainTab: MainTab = MainTab.VAULT;
   @State currentDetailId: string = '';
   @State private selectedSendId: string = '';
   @State sharedCiphers: Cipher[] = [];
@@ -1067,6 +1075,39 @@ export struct VaultPage {
   @State vaultDataRevision: number = 0;
   @State vaultActivationRevision: number = 0;
   @State private syncResultRevision: number = 0;
+  @StorageProp('deviceLoginAppForeground') @Watch('handleDeviceLoginForegroundChanged')
+  private deviceLoginAppForeground: boolean = true;
+  @State private pendingDeviceLoginRequest: DeviceLoginRequest = EMPTY_DEVICE_LOGIN_REQUEST;
+  private deviceLoginDialogOpen: boolean = false;
+  private deviceLoginDialogGeneration: number = 0;
+  private deviceLoginSubmitting: boolean = false;
+  private deviceLoginDialogController: CustomDialogController = new CustomDialogController({
+    builder: DeviceLoginRequestDialog({
+      request: $pendingDeviceLoginRequest,
+      onRespond: (request: DeviceLoginRequest, approve: boolean): Promise<boolean> =>
+        this.respondToDeviceLoginRequest(request, approve),
+      onDismiss: (): void => { this.dismissDeviceLoginRequest(); }
+    }),
+    autoCancel: false,
+    alignment: DialogAlignment.Center,
+    customStyle: false,
+    onWillDismiss: (action: DismissDialogAction): void => {
+      if (!this.deviceLoginSubmitting) {
+        this.dismissDeviceLoginRequest();
+        action.dismiss();
+      }
+    },
+    onDidDisappear: (): void => {
+      this.deviceLoginDialogOpen = false;
+      this.showNextDeviceLoginRequest();
+    }
+  });
+  private deviceLoginProcessedIds: Set<string> = new Set<string>();
+  private deviceLoginRequestQueue: DeviceLoginRequest[] = [];
+  private deviceLoginAutoCheckedSession: number = -1;
+  private deviceLoginCheckGeneration: number = 0;
+  private deviceLoginCheckInFlight: boolean = false;
+  private isVaultDestinationActive: boolean = false;
   @State private vaultScrollToTopRevision: number = 0;
   @State private totpScrollToTopRevision: number = 0;
   @State private isLoading: boolean = false;
@@ -1171,6 +1212,7 @@ export struct VaultPage {
     this.syncTicket++;
     this.syncChange = -1;
     this.reloginDialogController.close();
+    this.closeDeviceLoginRequestDialog();
     this.cipherTypeDialogController.close();
     DetailRouter.unregisterCloseHandler(this.closeDetailHandler);
     QuickEntryManager.unregisterNavigationHandler(this.quickEntryHandler);
@@ -1221,6 +1263,125 @@ export struct VaultPage {
     } else {
       this.tabsController.changeIndex(tab);
     }
+  }
+
+  private handleMainTabChanged(): void {
+    if (this.selectedMainTab === MainTab.VAULT) {
+      this.checkDeviceLoginRequestsOnceForSession();
+    } else {
+      this.closeDeviceLoginRequestDialog();
+    }
+  }
+
+  /** 同一解锁会话只自动检查一次，手动刷新可再次检查。 */
+  private checkDeviceLoginRequestsOnceForSession(): void {
+    const session = VaultViewModel.getSessionRevision();
+    if (this.deviceLoginAutoCheckedSession === session || this.deviceLoginCheckInFlight || !this.isMounted ||
+      !this.isVaultDestinationActive || !this.deviceLoginAppForeground || this.selectedMainTab !== MainTab.VAULT ||
+      this.needRelogin || !VaultViewModel.isSessionActive() || AutoLockUtil.hasTimedOut()) {
+      return;
+    }
+    void this.loadDeviceLoginRequest(session);
+  }
+
+  private startManualDeviceLoginRequestCheck(): void {
+    if (!this.isMounted || !this.isVaultDestinationActive || !this.deviceLoginAppForeground ||
+      this.selectedMainTab !== MainTab.VAULT ||
+      this.needRelogin || !VaultViewModel.isSessionActive() || AutoLockUtil.hasTimedOut()) {
+      return;
+    }
+    void this.loadDeviceLoginRequest(VaultViewModel.getSessionRevision());
+  }
+
+  private async loadDeviceLoginRequest(session: number): Promise<void> {
+    const generation = ++this.deviceLoginCheckGeneration;
+    this.deviceLoginCheckInFlight = true;
+    const isCurrent = (): boolean => this.isMounted && this.isVaultDestinationActive && this.deviceLoginAppForeground &&
+      this.selectedMainTab === MainTab.VAULT && !this.needRelogin &&
+      session === VaultViewModel.getSessionRevision() && VaultViewModel.isSessionActive() &&
+      !AutoLockUtil.hasTimedOut() && generation === this.deviceLoginCheckGeneration;
+    try {
+      const requests = await DeviceLoginRequestApi.list(isCurrent);
+      if (!isCurrent() || this.pendingDeviceLoginRequest.id.length > 0) { return; }
+      this.deviceLoginRequestQueue = requests.filter((item: DeviceLoginRequest): boolean =>
+        item.id.length > 0 && !!item.fingerprint && !this.deviceLoginProcessedIds.has(item.id));
+      this.showNextDeviceLoginRequest();
+    } catch (_) {
+      // 授权检查失败不会覆盖密码库同步结果。
+    } finally {
+      if (generation === this.deviceLoginCheckGeneration) {
+        this.deviceLoginCheckInFlight = false;
+        if (isCurrent()) { this.deviceLoginAutoCheckedSession = session; }
+      }
+    }
+  }
+
+  private async respondToDeviceLoginRequest(request: DeviceLoginRequest, approve: boolean): Promise<boolean> {
+    const session = VaultViewModel.getSessionRevision();
+    const dialog = this.deviceLoginDialogGeneration;
+    const isCurrent = (): boolean => this.isMounted && this.isVaultDestinationActive && this.deviceLoginAppForeground &&
+      this.selectedMainTab === MainTab.VAULT && !this.needRelogin &&
+      session === VaultViewModel.getSessionRevision() && VaultViewModel.isSessionActive() &&
+      !AutoLockUtil.hasTimedOut() && dialog === this.deviceLoginDialogGeneration &&
+      this.pendingDeviceLoginRequest.id === request.id;
+    if (this.deviceLoginSubmitting || !isCurrent() || !request.id) { return false; }
+    this.deviceLoginSubmitting = true;
+    try {
+      await DeviceLoginRequestApi.respond(request, approve, isCurrent);
+      if (!isCurrent()) { return false; }
+      this.deviceLoginProcessedIds.add(request.id);
+      this.pendingDeviceLoginRequest = EMPTY_DEVICE_LOGIN_REQUEST;
+      return true;
+    } finally {
+      this.deviceLoginSubmitting = false;
+    }
+  }
+
+  private showNextDeviceLoginRequest(): void {
+    if (this.deviceLoginDialogOpen || this.deviceLoginRequestQueue.length === 0 ||
+      !this.isMounted || !this.isVaultDestinationActive || !this.deviceLoginAppForeground ||
+      this.selectedMainTab !== MainTab.VAULT ||
+      this.needRelogin || !VaultViewModel.isSessionActive() || AutoLockUtil.hasTimedOut()) {
+      return;
+    }
+    let next: DeviceLoginRequest | undefined = this.deviceLoginRequestQueue.shift();
+    while (next && (this.deviceLoginProcessedIds.has(next.id) || isDeviceLoginRequestExpired(next.creationDate))) {
+      next = this.deviceLoginRequestQueue.shift();
+    }
+    if (!next) { return; }
+    this.deviceLoginDialogGeneration++;
+    this.pendingDeviceLoginRequest = next;
+    this.deviceLoginDialogOpen = true;
+    this.deviceLoginDialogController.open();
+  }
+
+  private dismissDeviceLoginRequest(): void {
+    this.deviceLoginDialogGeneration++;
+    this.pendingDeviceLoginRequest = EMPTY_DEVICE_LOGIN_REQUEST;
+    this.deviceLoginRequestQueue = [];
+  }
+
+  private closeDeviceLoginRequestDialog(): void {
+    this.deviceLoginCheckGeneration++;
+    this.deviceLoginCheckInFlight = false;
+    this.dismissDeviceLoginRequest();
+    this.deviceLoginDialogController.close();
+  }
+
+  private handleVaultSessionRevisionChanged(): void {
+    this.clearLoadedVaultList();
+    this.closeDeviceLoginRequestDialog();
+    this.deviceLoginProcessedIds.clear();
+    this.deviceLoginAutoCheckedSession = -1;
+    this.checkDeviceLoginRequestsOnceForSession();
+  }
+
+  private handleDeviceLoginForegroundChanged(): void {
+    if (!this.deviceLoginAppForeground) {
+      this.closeDeviceLoginRequestDialog();
+      return;
+    }
+    this.checkDeviceLoginRequestsOnceForSession();
   }
 
   private selectTab(tab: MainTab): void {
@@ -1323,6 +1484,7 @@ export struct VaultPage {
   }
 
   private refreshVault(): void {
+    this.startManualDeviceLoginRequestCheck();
     if (!this.isLoading) { void this.startVaultSync('manual'); }
   }
 
@@ -1412,6 +1574,7 @@ export struct VaultPage {
       return;
     }
     this.needRelogin = true;
+    this.closeDeviceLoginRequestDialog();
     this.reloginSession = session;
     BackgroundErrorStore.clear('vault-sync');
     this.reloginDialogController.open();
@@ -1647,7 +1810,10 @@ export struct VaultPage {
       isLoading: this.isLoading,
       needRelogin: this.needRelogin,
       syncResultRevision: this.syncResultRevision,
-      onRequestSync: (source: string) => { void this.startVaultSync(source); },
+      onRequestSync: (source: string) => {
+        if (source === 'manual') { this.startManualDeviceLoginRequestCheck(); }
+        void this.startVaultSync(source);
+      },
       pullToRefreshEnabled: !this.isPc,
       getLoadedVaultList: () => this.getCurrentVaultList(),
       takeSyncedLayout: (): boolean => {
@@ -1978,10 +2144,18 @@ export struct VaultPage {
       QuickEntryManager.registerNavigationHandler(this.quickEntryHandler);
     })
     .onActive(() => {
+      this.isVaultDestinationActive = true;
       // NavDestination 返回前台时通知密码库内容消费本地增删改
       this.vaultActivationRevision++;
+      this.checkDeviceLoginRequestsOnceForSession();
       this.applyPendingSplitViewChange();
       setTimeout(() => QuickEntryManager.dispatchPending(), 0);
+    })
+    .onInactive((reason: NavDestinationActiveReason) => {
+      if (reason === NavDestinationActiveReason.APP_STATE || reason === NavDestinationActiveReason.TRANSITION) {
+        this.isVaultDestinationActive = false;
+        this.closeDeviceLoginRequestDialog();
+      }
     })
     .onAppear(() => {
       DetailRouter.registerCloseHandler(this.closeDetailHandler);
