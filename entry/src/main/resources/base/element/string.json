@@ -1,5 +1,7 @@
 {
   "string": [
+    {"name":"quick_access_form_description_2x4","value":"Quick access - 2×4"},
+    {"name":"quick_access_form_description_2x2","value":"Quick access - 2×2"},
     {"name":"settings_add_desktop_widget","value":"Add desktop widget"},
     {"name":"settings_source_repository","value":"Open source repository"},
     {"name":"error_open_widget_manager","value":"Unable to open the widget manager"},
