@@ -233,7 +233,7 @@ export struct LoginPage {
           .fontColor(this.codeSendSucceeded ? $r('sys.color.font_primary') : Color.Red)
           .fontSize(16)
         if (this.feedbackVisible) {
-          this.feedbackEntry()
+          this.logExportEntry()
         }
       }
 
@@ -285,7 +285,7 @@ export struct LoginPage {
           .fontColor(this.codeSendSucceeded ? $r('sys.color.font_primary') : Color.Red)
           .fontSize(16)
         if (this.feedbackVisible) {
-          this.feedbackEntry()
+          this.logExportEntry()
         }
       }
 
@@ -447,7 +447,7 @@ export struct LoginPage {
                   .fontSize(14)
                   .margin(8)
               }
-              this.feedbackEntry()
+              this.logExportEntry()
             }
 
             // 显示成功信息
@@ -631,9 +631,9 @@ export struct LoginPage {
   }
 
   @Builder
-  private feedbackEntry() {
-    Button($r('app.string.login_feedback'))
-      .id('login_feedback_button')
+  private logExportEntry() {
+    Button($r('app.string.log_export_action'))
+      .id('login_export_log_button')
       .buttonStyle(ButtonStyleMode.TEXTUAL)
       .fontColor($r('app.color.brand_accent_color'))
       .onClick(() => {

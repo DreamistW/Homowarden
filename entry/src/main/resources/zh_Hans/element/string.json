@@ -1421,10 +1421,6 @@
       "value": "清空生成历史"
     },
     {
-      "name": "login_feedback",
-      "value": "遇到问题?点我反馈"
-    },
-    {
       "name": "log_export_title",
       "value": "导出日志"
     },
