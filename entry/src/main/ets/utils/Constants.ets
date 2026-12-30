@@ -51,6 +51,8 @@ export const PRIVATE_KEY_2 = "private_key_2";
 
 export const USER_KEY = 'user_key';
 
+export const DEVICE_LOGIN_USER_KEY = 'device_login_user_key';
+
 export const MASTER_KEY = 'master_key';
 
 export const REFRESH_TOKEN_KEY = 'refresh_token';

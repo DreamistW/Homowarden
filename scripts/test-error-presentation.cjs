@@ -530,6 +530,7 @@ test('automatic and manual authentication failures show one relogin dialog witho
     const dialog = method('pages/VaultPage', 'showReloginDialog', globals);
     Object.assign(item, { isMounted: true, needRelogin: false,
       passwordDialogController: { close() {} }, deleteConfirmController: { close() {} },
+      closeDeviceLoginRequestDialog() {},
       reloginDialogController: { open: () => calls.push('relogin') } });
     item.showReloginDialog = session => dialog.showReloginDialog.call(item, session);
     const fail = async () => { item.showReloginDialog(7); item.showReloginDialog(7); return false; };

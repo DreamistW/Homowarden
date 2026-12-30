@@ -3,10 +3,10 @@ import { createHttpClient } from './HttpClient';
 import { getServerEndpoints } from './ServerEndpointResolver';
 import { CredentialStore } from '../utils/CredentialStore';
 import { SessionTokenUtil } from '../utils/SessionTokenUtil';
-import { CryptoUtil } from '../utils/CryptoUtil';
 import { DeviceUtil } from '../utils/DeviceUtil';
 import { DeviceLoginFingerprint } from '../utils/DeviceLoginFingerprint';
-import { ACCESS_TOKEN_KEY, EMAIL_KEY, MASTER_KEY, USER_KEY } from '../utils/Constants';
+import { ACCESS_TOKEN_KEY, DEVICE_LOGIN_USER_KEY, EMAIL_KEY, MASTER_KEY, USER_KEY } from '../utils/Constants';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 
@@ -126,11 +126,12 @@ export class DeviceLoginRequestApi {
     if (approve) {
       let userKey = '';
       try {
-        userKey = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '',
-          session.values[MASTER_KEY] ?? '');
+        userKey = await VaultCredentialKey.resolve(session.values);
       } catch (_) {
         throw new Error('device_login_invalid_user_key');
       }
+      DeviceLoginRequestApi.assertCurrent(session, isCurrent);
+      DeviceLoginRequestApi.assertKeySnapshot(session);
       const keyBytes = new util.Base64Helper().decodeSync(userKey);
       if (keyBytes.length !== 64) {
         keyBytes.fill(0);
@@ -138,6 +139,8 @@ export class DeviceLoginRequestApi {
       }
       try {
         encryptedUserKey = await DeviceLoginRequestApi.encryptUserKey(request.publicKey, keyBytes);
+        DeviceLoginRequestApi.assertCurrent(session, isCurrent);
+        DeviceLoginRequestApi.assertKeySnapshot(session);
       } finally {
         keyBytes.fill(0);
       }
@@ -196,6 +199,15 @@ export class DeviceLoginRequestApi {
       throw new Error('device_login_page_changed');
     }
     if (currentOwner !== session.owner || (requireSameToken && currentToken !== session.token)) {
+      throw new Error('device_login_session_changed');
+    }
+  }
+
+  private static assertKeySnapshot(session: DeviceLoginSession): void {
+    const current = CredentialStore.sessionSync();
+    if (current.owner !== session.owner || current.values[USER_KEY] !== session.values[USER_KEY] ||
+      current.values[MASTER_KEY] !== session.values[MASTER_KEY] ||
+      current.values[DEVICE_LOGIN_USER_KEY] !== session.values[DEVICE_LOGIN_USER_KEY]) {
       throw new Error('device_login_session_changed');
     }
   }

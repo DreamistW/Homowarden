@@ -127,12 +127,13 @@ export class CredentialDatabase {
   }
 
   replace(values: Record<string, string>, loggedIn: boolean, owner: string,
-    legacyCleaned: boolean, expectedRevision?: number): Promise<CredentialSnapshot> {
-    return this.serialize(() => this.replaceInTransaction(values, loggedIn, owner, legacyCleaned, expectedRevision));
+    legacyCleaned: boolean, expectedRevision?: number, beforeWrite?: () => void): Promise<CredentialSnapshot> {
+    return this.serialize(() => this.replaceInTransaction(values, loggedIn, owner, legacyCleaned, expectedRevision,
+      beforeWrite));
   }
 
   private async replaceInTransaction(values: Record<string, string>, loggedIn: boolean, owner: string,
-    legacyCleaned: boolean, expectedRevision?: number): Promise<CredentialSnapshot> {
+    legacyCleaned: boolean, expectedRevision?: number, beforeWrite?: () => void): Promise<CredentialSnapshot> {
     if (this.failed) {
       throw new Error('Credential database must be reopened');
     }
@@ -157,6 +158,7 @@ export class CredentialDatabase {
         payload: payload,
         legacy_cleaned: legacyCleaned ? 1 : 0
       };
+      beforeWrite?.();
       operation = 'write';
       transaction.insertSync(TABLE, row, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
       operation = 'verify';

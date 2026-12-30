@@ -58,7 +58,8 @@ function fixture({ type = 2, version = '1.37.4', config = {}, failVersion = fals
       }
     },
     './ServerEndpointResolver': { async getServerEndpoints() { return endpoints; } },
-    '@nzy/logger': { Logger: { info(message) { logs.push(message); }, error(message) { logs.push(message); } } },
+    '../dfx/DfxManager': { DfxManager: { report() {} } },
+    '@ohos/axios': { default: { isAxiosError: () => false } },
     '@kit.AbilityKit': { bundleManager: { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
       getBundleInfoForSelfSync() {
         if (failBundle) throw new Error('bundle unavailable');
@@ -66,6 +67,7 @@ function fixture({ type = 2, version = '1.37.4', config = {}, failVersion = fals
       } } }
   };
   const load = loader(mocks);
+  load('utils/SafeLogger').SafeLogger.setSink((_level, message) => logs.push(message));
   const { logLoginEnvironment } = load('network/LoginDiagnostics');
   return { logs, requests, load, run: () => logLoginEnvironment(endpoints) };
 }
@@ -129,57 +131,61 @@ test('prelogin finishes while diagnostic version request is still pending', asyn
   checkLog(f, '[Login] Environment: serverType=SELF_HOSTED, serverVersion=1.37.4, clientVersionCode=2000031');
 });
 
-test('HTTP failures retain safe transport codes without logging exception text', async () => {
+test('HTTP interceptors keep diagnostic metadata without paths, payloads or exception text', async () => {
   const logs = [];
-  let responseFailure;
+  const reports = [];
+  let requestSuccess, requestFailure, responseSuccess, responseFailure;
   const instance = { defaults: {}, interceptors: {
-    request: { use() {} },
-    response: { use(_success, failure) { responseFailure = failure; } }
+    request: { use(success, failure) { requestSuccess = success; requestFailure = failure; } },
+    response: { use(success, failure) { responseSuccess = success; responseFailure = failure; } }
   } };
   const load = loader({
     '@ohos/axios': { default: { create: () => instance } },
-    '@nzy/logger': { Logger: { info(message) { logs.push(message); }, error(message) { logs.push(message); } } },
+    '../dfx/DfxManager': { DfxManager: { report(...args) { reports.push(args); },
+      reportNetFailure(...args) { reports.push(args); } } },
+    '../dfx/DfxErrorCategory': { DfxErrorClassifier: { fromNetworkError() { return 'timeout'; } } },
     '../utils/Constants': { Header_Client_Name: '', Header_Client_Version: '', SERVER_ADDRESS_KEY: '',
       SERVER_TYPE_KEY: '', ServerType: { US: 0 } },
-    '../utils/DeviceUtil': { DeviceUtil: {} },
+    '../utils/DeviceUtil': { DeviceUtil: { getDeviceType: () => 0 } },
     '@abner/datastore': { DataPreferences: {} },
     '@kit.ArkTS': { util: {} },
     '../model/ServerConfig': {},
-    '../localization/LocaleUtil': { LocaleUtil: {} },
+    '../localization/LocaleUtil': { LocaleUtil: { getAcceptLanguage: () => 'zh-CN' } },
     '@kit.AbilityKit': { bundleManager: {} },
-    '../utils/ErrorMessageUtil': { ErrorMessageUtil: { getDiagnosticCodes(error) {
+    '../utils/ErrorMessageUtil': { ErrorMessageUtil: { getDiagnosticCodes() {
       return { numericCode: 2300999, httpStatus: null };
-    }, getTransportDiagnostic(error) { return error.transportDiagnostic; } } }
+    }, getTransportDiagnostic(error) { return error.transportDiagnostic; }, getMessage() { return 'cloudflare'; } } }
   });
+  load('utils/SafeLogger').SafeLogger.setSink((_level, message) => logs.push(message));
   load('network/HttpClient').createHttpClient('https://private.example.test', {});
-  const diagnostics = [
-    { axiosCode: 'ERR_NETWORK', transportDiagnostic: 'curlCode=99; systemMessage=Transferred a partial file' },
-    { axiosCode: 'ERR_NETWORK', transportDiagnostic: 'sslErr=error:0A00010B:SSL routines::wrong version number; ' +
-      'systemMessage=Internal error' },
-    { axiosCode: 'ERR_12345678901234567890123456789012',
-      transportDiagnostic: 'curlCode=99; systemMessage=Transferred a partial file' }
-  ];
+  const config = { url: '/connect/token?tenant=private-query', method: 'post', headers: {},
+    data: JSON.stringify({ password: 'start"private-tail', otp: 918273, custom: 'private-request' }) };
+  const response = { status: 200, config,
+    data: { message: 'private-response', unknownField: 'private-extension', otp: 918273 } };
+  assert.equal(await requestSuccess(config), config);
+  assert.equal(responseSuccess(response), response);
+  assert.equal(responseSuccess({ status: 204,
+    config: { url: 'https://private.example.test/api/ciphers/private-record#private-fragment' } }).status, 204);
+  const rejectedRequest = { code: 'ERR_PRIVATE_SECRET', config, message: 'private-request-failure' };
+  await assert.rejects(requestFailure(rejectedRequest), error => error === rejectedRequest);
+  const rejectedResponse = { code: 'ERR_NETWORK', config, message: 'private-exception',
+    response: { status: 403, data: { message: 'private-error-response', otp: 918273 } },
+    transportDiagnostic: 'curlCode=99; sslErr=private-ssl; systemMessage=private-transport' };
+  await assert.rejects(responseFailure(rejectedResponse), error => error === rejectedResponse);
+  assert.deepEqual(logs, [
+    '[HTTP] Request POST /connect/token',
+    '[HTTP] Response 200 /connect/token',
+    '[HTTP] Response 204 cipher',
+    '[HTTP] Request Error: route=/connect/token, axiosCode=unknown',
+    '[HTTP] Response Error: status=403, route=/connect/token, axiosCode=ERR_NETWORK, platformCode=2300999, curlCode=99'
+  ]);
   const { LogSanitizer } = load('utils/LogSanitizer');
-  for (const diagnostic of diagnostics) {
-    await responseFailure({ code: diagnostic.axiosCode, message: 'private token and credential text',
-      transportDiagnostic: diagnostic.transportDiagnostic,
-      config: { url: '/connect/token?secret=hidden' }, response: undefined }).catch(() => {});
-    const logged = logs.at(-1);
-    assert.match(logged, /path: \/connect\/token/);
-    const expectedAxiosCode = diagnostic.axiosCode.length >= 32 ? '[REDACTED_VALUE]' : diagnostic.axiosCode;
-    assert.ok(logged.includes(`axiosCode: ${expectedAxiosCode}`), logged);
-    assert.match(logged, /platformCode: 2300999/);
-    assert.ok(logged.includes(`transportDiagnostic: ${diagnostic.transportDiagnostic}`), logged);
-    assert.equal(LogSanitizer.sanitize(logged), logged, 'diagnostic fields must survive a real log sanitizer pass');
-    assert.equal(LogSanitizer.sanitize(LogSanitizer.sanitize(logged)), logged,
-      'diagnostic fields must survive repeated log sanitization');
-    assert.doesNotMatch(logged, /private|credential|secret|token and/);
-  }
-  assert.equal(logs.length, diagnostics.length);
+  assert.equal(LogSanitizer.sanitize(logs.join('\n')), logs.join('\n'));
+  assert.doesNotMatch(logs.join('\n'), /private|918273|payload|ERR_PRIVATE_SECRET/);
+  assert.deepEqual(reports, [['auth', 'timeout', 403], ['net', 'captcha_challenge', { provider: 'cloudflare' }]]);
 });
-
 test('self-hosted config failures log only the fallback event', async () => {
-  const logs = [];
+  const reports = [];
   const rawMessage = '{"code":2300999,"message":"Internal error","srcAddr":"192.168.1.20",' +
     '"dstAddr":"192.168.1.30","ciphers":"secret-cipher-details"}';
   const load = loader({
@@ -187,7 +193,7 @@ test('self-hosted config failures log only the fallback event', async () => {
       async getServerConfig() { return { serverType: 2, serverAddress: 'https://private.example.test' }; },
       createHttpClient() { return { async get() { throw new Error(rawMessage); } }; }
     },
-    '@nzy/logger': { Logger: { info(message) { logs.push(message); }, error(message) { logs.push(message); } } },
+    '../dfx/DfxManager': { DfxManager: { report(...args) { reports.push(args); } } },
     '../utils/Constants': { SERVER_BASE_URL_EU: 'bitwarden.eu', SERVER_BASE_URL_US: 'bitwarden.com',
       ServerType: { SELF_HOSTED: 2, US: 0, EU: 1 } }
   });
@@ -195,19 +201,19 @@ test('self-hosted config failures log only the fallback event', async () => {
   const endpoints = await resolver.getServerEndpoints(true);
   assert.deepEqual(endpoints, { vaultBaseUrl: 'https://private.example.test',
     apiBaseUrl: 'https://private.example.test/api', identityBaseUrl: 'https://private.example.test/identity' });
-  assert.deepEqual(logs, ['Failed to fetch server config, use fallback endpoints.']);
-  assert.doesNotMatch(logs.join('\n'), /srcAddr|dstAddr|ciphers|2300999|Internal error/);
+  assert.deepEqual(reports, [['net', 'endpoint_resolve', { result: 'fail' }]]);
+  assert.doesNotMatch(JSON.stringify(reports), /srcAddr|dstAddr|ciphers|2300999|Internal error/);
 });
 
 test('local login failures sanitize messages, omit raw JSON, retain safe codes and bound output', () => {
   const logs = [];
   const mocks = {
-    '../network/AuthApi': {}, '../utils/Constants': {}, '@nzy/logger': { Logger: {
-      info(message) { logs.push(message); }, error(message) { logs.push(message); }
-    } }, '../utils/CryptoUtil': {}, '../utils/DeviceUtil': {}, '@abner/datastore': {},
+    '../dfx/DfxManager': { DfxManager: { report() {} } },
+    '../network/AuthApi': {}, '../network/DeviceLoginRequester': {}, '../utils/Constants': {}, '../utils/CryptoUtil': {},
+    '../utils/DeviceUtil': {}, '@abner/datastore': {},
     '@kit.ArkTS': { util: {} }, '../utils/CredentialStore': {}, '../network/HttpClient': {},
     '../model/AccessToken': {}, '../model/Prelogin': {}, '../utils/KdfUtil': {},
-    '../model/SendEmailLogin': {}, '@kit.AbilityKit': { common: {} },
+    '../model/SendEmailLogin': {}, '../utils/PasskeyTwoFactorUtil': {}, '@kit.AbilityKit': { common: {} },
     '../network/ServerEndpointResolver': {}, '../utils/ErrorMessageUtil': { ErrorMessageUtil: {
       getMessage(error) { return error.message; }, getDiagnosticCodes() { return { numericCode: null, httpStatus: null }; }
     } }, '../localization/AppText': {}, '../model/LoginError': {}, '../utils/LoginErrorUtil': {
@@ -215,28 +221,29 @@ test('local login failures sanitize messages, omit raw JSON, retain safe codes a
     }, '../utils/LoginResponseUtil': {}
   };
   const load = loader(mocks);
+  load('utils/SafeLogger').SafeLogger.setSink((_level, message) => logs.push(message));
   const { LoginViewModel } = load('viewmodel/LoginViewModel');
   const viewModel = Object.create(LoginViewModel.prototype);
   viewModel.logLocalFailure('local failure', { code: 'E_LOCAL_7',
     message: 'user=private@example.test\ncredential rejected\u001b[31m' });
   assert.equal(logs.length, 1);
-  assert.match(logs[0], /code=E_LOCAL_7/);
-  assert.match(logs[0], /\[REDACTED_EMAIL\]/);
-  assert.doesNotMatch(logs[0], /private@example|[\u0000-\u001F\u007F-\u009F]/);
+  assert.equal(logs[0], '[Login] local failure: platformCode=unknown');
+  assert.doesNotMatch(logs[0], /E_LOCAL_7|private@example|credential rejected|[\u0000-\u001F\u007F-\u009F]/);
 
   viewModel.logLocalFailure('local failure', { code: 42,
     message: '{"access_token":"must-not-appear","message":"raw response"}' });
-  assert.match(logs[1], /code=42, message=\[message omitted\]/);
+  assert.equal(logs[1], '[Login] local failure: platformCode=unknown');
   assert.doesNotMatch(logs[1], /access_token|must-not-appear|raw response/);
 
   viewModel.logLocalFailure('local failure', { code: 'E_LONG', message: 'x'.repeat(500) });
-  assert.ok(logs[2].length <= 240);
+  assert.equal(logs[2], '[Login] local failure: platformCode=unknown');
 
   viewModel.logAuthenticationFailure('login', { code: 'E_AUTH' });
-  assert.match(logs[3], /axiosCode=E_AUTH/);
-  assert.doesNotMatch(logs[3], /\[object Object\]|stack/i);
+  assert.equal(logs[3], '[Login] login failed: category=login_failed, platformCode=unknown, httpStatus=unknown');
+  assert.doesNotMatch(logs[3], /E_AUTH|\[object Object\]|stack/i);
 
   viewModel.logLocalFailure('local failure', { code: 42,
     message: 'a '.repeat(97) + 'private@example.test' });
+  assert.equal(logs[4], '[Login] local failure: platformCode=unknown');
   assert.doesNotMatch(logs[4], /private/);
 });

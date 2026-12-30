@@ -3,6 +3,8 @@ export interface SendEmailLoginRequest {
   Email: string;
   MasterPasswordHash: string;
   SsoEmail2FaSessionToken?: string;
+  AuthRequestId?: string;
+  AuthRequestAccessCode?: string;
 }
 
 export interface ResendNewDeviceOtpRequest {

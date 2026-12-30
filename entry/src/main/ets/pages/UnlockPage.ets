@@ -9,6 +9,7 @@ import { DataPreferences } from '@abner/datastore';
 import {
   BIOMETRIC_AUTH,
   BIOMETRIC_AUTO_UNLOCK,
+  DEVICE_LOGIN_USER_KEY,
   EMAIL_KEY,
   KDF_PARAM_KEY,
   MASTER_KEY,
@@ -20,6 +21,7 @@ import { CredentialSnapshot } from '../utils/CredentialDatabase';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { CryptoUtil } from '../utils/CryptoUtil';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
@@ -245,7 +247,7 @@ export struct UnlockPage {
       const kdfParams: PreloginResponse = JSON.parse(kdfParamStr);
       const storedMasterKey = session.values[MASTER_KEY];
       const email = session.values[EMAIL_KEY];
-      if (!storedMasterKey) {
+      if (!storedMasterKey && !(session.values[DEVICE_LOGIN_USER_KEY] ?? '')) {
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_parameters_failed'));
         return;
       }
@@ -258,8 +260,8 @@ export struct UnlockPage {
       }
 
       // 验证派生的主密钥是否与存储的匹配
-      if (derivedMasterKey === storedMasterKey) {
-        await this.finishUnlock(session, attempt, revision);
+      if (await VaultCredentialKey.matchesMasterKey(session.values, derivedMasterKey)) {
+        await this.finishUnlock(session, attempt, revision, 'password');
       } else {
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_wrong_password'));
         return;
@@ -276,14 +278,16 @@ export struct UnlockPage {
   }
 
   /** 系统认证或密码匹配后，还要确认当前账户的用户密钥能通过完整解包。 */
-  private async finishUnlock(session: CredentialSnapshot, attempt: number, revision: number): Promise<void> {
-    await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
+  private async finishUnlock(session: CredentialSnapshot, attempt: number, revision: number,
+    method: string = 'password'): Promise<void> {
+    await VaultCredentialKey.resolve(session.values);
     if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
       return;
     }
     const current = CredentialStore.sessionSync();
     if (current.owner !== session.owner || current.values[MASTER_KEY] !== session.values[MASTER_KEY] ||
-      current.values[USER_KEY] !== session.values[USER_KEY]) {
+      current.values[USER_KEY] !== session.values[USER_KEY] ||
+      current.values[DEVICE_LOGIN_USER_KEY] !== session.values[DEVICE_LOGIN_USER_KEY]) {
       return;
     }
     const info = this.pathInfos.getPathStack();

@@ -1,9 +1,11 @@
 import { VaultSyncResponse } from '../model/CipherModels';
 import { CryptoUtil } from './CryptoUtil';
+import { DEVICE_LOGIN_USER_KEY, USER_KEY } from './Constants';
 
 /** 同步前确认服务端包裹的用户密钥仍与当前会话一致。 */
 export class VaultSyncKeyGuard {
-  static async verify(response: VaultSyncResponse, masterKey: string, symmetricKey: string): Promise<void> {
+  static async verify(response: VaultSyncResponse, masterKey: string, symmetricKey: string,
+    values?: Record<string, string>): Promise<void> {
     try {
       const decryption = response.userDecryption ?? response.UserDecryption;
       if (decryption?.hasMasterPassword === false || decryption?.HasMasterPassword === false) {
@@ -43,6 +45,10 @@ export class VaultSyncKeyGuard {
 
       // 一些自托管服务器不返回账户解密材料，保持其同步兼容性。
       if (!hasMaterial) return;
+      if (values && values[DEVICE_LOGIN_USER_KEY] && !masterKey) {
+        if (wrappedUserKey !== values[USER_KEY]) throw new Error('rejected');
+        return;
+      }
       if (typeof wrappedUserKey !== 'string' || wrappedUserKey.length === 0 ||
         typeof masterKey !== 'string' || masterKey.length === 0 ||
         typeof symmetricKey !== 'string' || symmetricKey.length === 0) {

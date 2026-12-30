@@ -2,7 +2,8 @@ import {
   SendDetail, SendDraft, SendJson, SendLocalFile, SendPreparedFile, SendSummary, SendType, SendWriteRequest
 } from '../model/SendModels';
 import { SendApi, SendApiSession } from '../network/SendApi';
-import { MASTER_KEY, USER_KEY } from './Constants';
+import { DEVICE_LOGIN_USER_KEY, MASTER_KEY, USER_KEY } from './Constants';
+import { VaultCredentialKey } from './VaultCredentialKey';
 import { CredentialStore } from './CredentialStore';
 import { CryptoUtil } from './CryptoUtil';
 import { LocaleUtil } from '../localization/LocaleUtil';
@@ -282,8 +283,14 @@ export class SendService {
   private static async userKey(api: SendApiSession): Promise<string> {
     api.assertCurrent();
     const session = CredentialStore.sessionSync();
-    const key = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
+    const key = await VaultCredentialKey.resolve(session.values);
     api.assertCurrent();
+    const current = CredentialStore.sessionSync();
+    if (current.owner !== session.owner || current.values[USER_KEY] !== session.values[USER_KEY] ||
+      current.values[MASTER_KEY] !== session.values[MASTER_KEY] ||
+      current.values[DEVICE_LOGIN_USER_KEY] !== session.values[DEVICE_LOGIN_USER_KEY]) {
+      throw new Error('send_session_changed');
+    }
     return key;
   }
 

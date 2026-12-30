@@ -86,8 +86,9 @@ function createFixture({ rows = [], readKey = async () => userKey.toString('base
     '../utils/CredentialStore': { CredentialStore: { ready: async () => {}, sessionSync: () => credential } },
     '../utils/SessionTokenUtil': { SessionTokenUtil: { getAccessToken: async () => credential.values.token } },
     '../utils/DeviceUtil': { DeviceUtil: { getOrGenerateDeviceIdentifier: async () => 'approving-device' } },
-    '../utils/CryptoUtil': { CryptoUtil: { decryptUserKey: readKey } },
-    '../utils/Constants': { ACCESS_TOKEN_KEY: 'token', EMAIL_KEY: 'email', MASTER_KEY: 'master', USER_KEY: 'user' },
+    '../utils/VaultCredentialKey': { VaultCredentialKey: { resolve: readKey } },
+    '../utils/Constants': { ACCESS_TOKEN_KEY: 'token', EMAIL_KEY: 'email', MASTER_KEY: 'master', USER_KEY: 'user',
+      DEVICE_LOGIN_USER_KEY: 'device_login_user_key' },
     '../utils/DeviceLoginFingerprint': fingerprint
   });
   return { api: DeviceLoginRequestApi, calls };

@@ -1,5 +1,6 @@
 {
   "string": [
+    {"name":"login_error_account_not_found","value":"找不到该账号。"},
     {"name":"quick_access_form_description_2x4","value":"功能快捷入口 - 2×4"},
     {"name":"quick_access_form_description_2x2","value":"功能快捷入口 - 2×2"},
     {"name":"settings_add_desktop_widget","value":"添加桌面卡片"},
@@ -293,6 +294,34 @@
     {
       "name": "login_action",
       "value": "登录"
+    },
+    {
+      "name": "login_device_action",
+      "value": "通过设备登录"
+    },
+    {
+      "name": "login_device_wait_title",
+      "value": "请批准此次登录"
+    },
+    {
+      "name": "login_device_wait_message",
+      "value": "请核对本设备与另一台设备上显示的指纹。"
+    },
+    {
+      "name": "login_device_denied",
+      "value": "另一台设备已拒绝此次登录请求。"
+    },
+    {
+      "name": "login_device_expired",
+      "value": "登录请求已过期，请重新发起并批准。"
+    },
+    {
+      "name": "login_device_unavailable",
+      "value": "登录请求已不可用，请重新发起并批准。"
+    },
+    {
+      "name": "login_device_rate_limited",
+      "value": "设备登录请求过于频繁，请稍后重试。"
     },
     {
       "name": "login_in_progress",

@@ -169,10 +169,10 @@ export class CredentialStore {
     return snapshot.loggedIn && snapshot.owner === owner ? snapshot.values[TWO_FACTOR_TOKEN_KEY] ?? '' : '';
   }
 
-  static async replaceLogin(values: Record<string, string>, owner: string): Promise<void> {
+  static async replaceLogin(values: Record<string, string>, owner: string, beforeWrite?: () => void): Promise<void> {
     const old = CredentialStore.readSnapshotSync();
     const database = CredentialStore.getDatabase();
-    await database.replace(values, true, owner, old.legacyCleaned);
+    await database.replace(values, true, owner, old.legacyCleaned, undefined, beforeWrite);
     // 提交后重试清理旧版残留资产。
     await LegacyCredentialMigration.run(database, new LegacyAssetSource(), true, owner);
     CredentialStore.mirrorStatus(true);

@@ -3,6 +3,7 @@ import {
   DeviceType,
   EMAIL_KEY,
   ACCESS_TOKEN_KEY,
+  DEVICE_LOGIN_USER_KEY,
   PRIVATE_KEY,
   GrantType,
   Header_Client_Name,
@@ -37,6 +38,19 @@ import { LoginErrorUtil } from '../utils/LoginErrorUtil';
 import { LogSanitizer } from '../utils/LogSanitizer';
 import { DECRYPTION_UNSUPPORTED, LoginDecryptionMaterial, LoginResponseUtil,
   PASSWORD_RESET_REQUIRED } from '../utils/LoginResponseUtil';
+import { DeviceLoginRequester } from '../network/DeviceLoginRequester';
+
+/** 同一登录页内保留尚未过期的请求，关闭等待弹窗时只停止监听。 */
+class PendingDeviceLogin {
+  readonly owner: string;
+  requester: DeviceLoginRequester | null = null;
+  creation: Promise<DeviceLoginRequester> | null = null;
+  cancelled: boolean = false;
+
+  constructor(owner: string) {
+    this.owner = owner;
+  }
+}
 
 /**
  * 编排预登录、密钥派生、多因素验证及凭据持久化的登录状态
@@ -77,6 +91,13 @@ export class LoginViewModel {
   deviceName: string = '';
   // 设备信息初始化状态
   private deviceInfoInitialized: boolean = false;
+  private deviceLoginMode: boolean = false;
+  private deviceLoginRawUserKey: string = '';
+  private deviceLoginRequestId: string = '';
+  private deviceLoginAccessCode: string = '';
+  private pendingDeviceLogin: PendingDeviceLogin | null = null;
+  private deviceLoginCommitting: boolean = false;
+  private deviceLoginIsCurrent: (() => boolean) | null = null;
 
   constructor() {
     // 初始化同步的设备信息
@@ -201,9 +222,13 @@ export class LoginViewModel {
 
   // 执行登录
   async performLogin(): Promise<boolean> {
+    const deviceLoginAttempt = this.deviceLoginMode;
+    const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     try {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       // 确保设备信息已初始化
       await this.initializeAsyncDeviceInfo();
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
 
       const request: AccessTokenRequest = {
         grant_type: GrantType.PASSWORD,
@@ -215,13 +240,18 @@ export class LoginViewModel {
         deviceIdentifier: this.deviceIdentifier,
         deviceName: this.deviceName
       };
-      this.applyRememberedTwoFactor(request);
+      this.applyDeviceLoginRequest(request);
+      if (!this.deviceLoginMode) {
+        this.applyRememberedTwoFactor(request);
+      }
 
       this.accessTokenResponse = await accessToken(request);
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
       Logger.info('Login successful, tokens received');
       return true;
     } catch (error) {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.lastError = error as Object;
       const loginError = error as LoginRequestError;
       const errorData = loginError.response?.data;
@@ -243,7 +273,10 @@ export class LoginViewModel {
 
   // 带2FA的登录请求
   async performLoginWith2FA(): Promise<boolean> {
+    const deviceLoginAttempt = this.deviceLoginMode;
+    const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     try {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       const request: AccessTokenRequest = {
         grant_type: GrantType.PASSWORD,
         username: this.email.trim().toLowerCase(),
@@ -257,12 +290,15 @@ export class LoginViewModel {
         twoFactorProvider: this.twoFactorProvider,
         twoFactorRemember: this.twoFactorRemember ? 1 : 0
       };
+      this.applyDeviceLoginRequest(request);
 
       this.accessTokenResponse = await accessToken(request);
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
       Logger.info('Login successful, tokens received');
       return true;
     } catch (error) {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.lastError = error as Object;
       const loginError = error as LoginRequestError;
       this.logAuthenticationFailure('two-factor token request', error as Object);
@@ -273,7 +309,10 @@ export class LoginViewModel {
 
   // 带新设备验证码的登录请求
   async performLoginWithNewDevice(): Promise<boolean> {
+    const deviceLoginAttempt = this.deviceLoginMode;
+    const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     try {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       const request: AccessTokenRequest = {
         grant_type: GrantType.PASSWORD,
         username: this.email.trim().toLowerCase(),
@@ -285,18 +324,33 @@ export class LoginViewModel {
         deviceName: this.deviceName,
         newDeviceOtp: this.twoFactorToken.trim(),
       };
+      this.applyDeviceLoginRequest(request);
 
       this.accessTokenResponse = await accessToken(request);
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
       Logger.info('Login successful, tokens received');
       return true;
     } catch (error) {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.lastError = error as Object;
       const loginError = error as LoginRequestError;
       this.logAuthenticationFailure('new-device token request', error as Object);
       this.handleContinuationFailure(loginError);
       return false;
     }
+  }
+
+  private applyDeviceLoginRequest(request: AccessTokenRequest): void {
+    if (this.deviceLoginMode) {
+      request.authRequest = this.deviceLoginRequestId;
+      request.password = this.deviceLoginAccessCode;
+    }
+  }
+
+  private isDeviceLoginAttemptValid(deviceLoginAttempt: boolean,
+    isCurrent: (() => boolean) | null): boolean {
+    return !deviceLoginAttempt || (isCurrent !== null && isCurrent());
   }
 
   private applyRememberedTwoFactor(request: AccessTokenRequest): void {
@@ -397,6 +451,7 @@ export class LoginViewModel {
    * 串行执行预登录、密钥派生和令牌请求，任一步失败都停止后续敏感操作
    */
   async login(): Promise<boolean> {
+    this.cancelDeviceLogin();
     // 清除之前的错误信息
     this.errorMessage = undefined;
     this.lastError = null;
@@ -455,17 +510,206 @@ export class LoginViewModel {
     }
   }
 
+  /** Starts the upstream device authorization flow and completes the normal token/session path. */
+  async loginWithDevice(isCurrent: () => boolean, onFingerprint: (fingerprint: string) => void): Promise<boolean> {
+    this.errorMessage = undefined;
+    this.lastError = null;
+    this.successMessage = undefined;
+    this.needTwoFactor = false;
+    this.needNewDevice = false;
+    this.deviceLoginMode = true;
+    this.deviceLoginIsCurrent = isCurrent;
+    this.deviceLoginRawUserKey = '';
+    this.deviceLoginRequestId = '';
+    this.deviceLoginAccessCode = '';
+    if (!this.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.email.trim())) {
+      this.errorMessage = new AppText(AppTextKey.EMAIL_INVALID);
+      this.clearDeviceLoginSecrets();
+      return false;
+    }
+    if (this.serverType === ServerType.SELF_HOSTED && !this.getNormalizedServerAddress()) {
+      this.errorMessage = new AppText(AppTextKey.SERVER_REQUIRED);
+      this.clearDeviceLoginSecrets();
+      return false;
+    }
+    const attemptedEmail = this.email.trim().toLowerCase();
+    const owner = CredentialStore.ownerKey(this.serverType, this.getNormalizedServerAddress(), attemptedEmail);
+    const currentAttempt = (): boolean => this.deviceLoginIsCurrent === isCurrent && isCurrent();
+    let attemptedRequester: DeviceLoginRequester | null = null;
+    try {
+      await this.saveServerConfig();
+      if (this.lastError) {
+        return false;
+      }
+      await CredentialStore.ready();
+      await this.initializeAsyncDeviceInfo();
+      if (!currentAttempt()) return false;
+      const requester = await this.getPendingDeviceLogin(owner, attemptedEmail, currentAttempt);
+      attemptedRequester = requester;
+      if (!currentAttempt()) return false;
+      this.deviceLoginRequestId = requester.id;
+      this.deviceLoginAccessCode = requester.accessCode;
+      onFingerprint(requester.fingerprint);
+      const approvedUserKey = await requester.wait(currentAttempt, true);
+      if (!currentAttempt()) return false;
+      this.deviceLoginRawUserKey = approvedUserKey;
+      this.discardPendingDeviceLogin();
+      const rawUserKeyBytes = new util.Base64Helper().decodeSync(this.deviceLoginRawUserKey);
+      try {
+        if (rawUserKeyBytes.length !== 64) {
+          throw new Error('Invalid device login user key');
+        }
+      } finally {
+        rawUserKeyBytes.fill(0);
+      }
+      // The token endpoint still owns the supported KDF and wrapped-key response shape.
+      if (!await this.performPrelogin()) {
+        return false;
+      }
+      if (!currentAttempt()) return false;
+      if (!await this.performLogin()) {
+        return false;
+      }
+      if (!currentAttempt()) return false;
+      return await this.saveLoginInfo();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'device_login_denied' && attemptedRequester) {
+        this.discardPendingDeviceLoginForRequester(attemptedRequester);
+      }
+      if (!currentAttempt()) return false;
+      this.lastError = error as Object;
+      this.logAuthenticationFailure('device login', error as Object);
+      this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
+      return false;
+    } finally {
+      if (this.deviceLoginIsCurrent === isCurrent && !this.needTwoFactor && !this.needNewDevice) {
+        this.clearDeviceLoginSecrets();
+      }
+    }
+  }
+
+  /** 创建尚未完成时也可复用同一个请求，避免立即重试再次提交。 */
+  private async getPendingDeviceLogin(owner: string, email: string,
+    isCurrent: () => boolean): Promise<DeviceLoginRequester> {
+    if (!isCurrent()) {
+      throw new Error('device_login_page_changed');
+    }
+    const pending = this.pendingDeviceLogin;
+    if (pending && pending.owner === owner && !pending.cancelled) {
+      if (pending.requester && pending.requester.canResume()) {
+        try {
+          await pending.requester.validateForResume(() => !pending.cancelled && isCurrent(), true);
+          if (!isCurrent()) {
+            throw new Error('device_login_page_changed');
+          }
+          if (this.pendingDeviceLogin === pending && !pending.cancelled && pending.requester.canResume()) {
+            return pending.requester;
+          }
+        } catch (error) {
+          if (error instanceof Error && error.message === 'device_login_denied') {
+            this.discardPendingDeviceLogin(pending);
+          } else {
+            return Promise.reject(error as Object);
+          }
+        }
+      }
+      if (pending.creation) {
+        const requester = await pending.creation;
+        if (!isCurrent()) {
+          throw new Error('device_login_page_changed');
+        }
+        return requester;
+      }
+    }
+    if (!isCurrent()) {
+      throw new Error('device_login_page_changed');
+    }
+    this.discardPendingDeviceLogin(pending ?? undefined);
+    const entry = new PendingDeviceLogin(owner);
+    this.pendingDeviceLogin = entry;
+    const creation = DeviceLoginRequester.start(email, () => !entry.cancelled);
+    entry.creation = creation;
+    try {
+      const requester = await creation;
+      if (entry.cancelled) {
+        requester.cancel();
+        throw new Error('device_login_cancelled');
+      }
+      entry.requester = requester;
+      if (!isCurrent()) {
+        throw new Error('device_login_page_changed');
+      }
+      return requester;
+    } finally {
+      entry.creation = null;
+    }
+  }
+
+  isDeviceLoginCommitting(): boolean {
+    return this.deviceLoginCommitting;
+  }
+
+  canResendNewDeviceOtp(): boolean {
+    return !this.deviceLoginMode;
+  }
+
+  cancelDeviceLogin(keepPending: boolean = false): void {
+    if (this.deviceLoginCommitting) return;
+    if (this.deviceLoginMode) {
+      this.needTwoFactor = false;
+      this.needNewDevice = false;
+      this.twoFactorToken = '';
+    }
+    if (!keepPending) {
+      this.discardPendingDeviceLogin();
+    }
+    this.clearDeviceLoginSecrets();
+  }
+
+  private discardPendingDeviceLogin(expected?: PendingDeviceLogin): void {
+    const pending = this.pendingDeviceLogin;
+    if (pending && (!expected || pending === expected)) {
+      pending.cancelled = true;
+      pending.requester?.cancel();
+      pending.requester = null;
+      this.pendingDeviceLogin = null;
+    }
+  }
+
+  private discardPendingDeviceLoginForRequester(requester: DeviceLoginRequester): void {
+    const pending = this.pendingDeviceLogin;
+    if (pending?.requester === requester) {
+      this.discardPendingDeviceLogin(pending);
+    }
+  }
+
+  private clearDeviceLoginSecrets(): void {
+    this.deviceLoginRawUserKey = '';
+    this.deviceLoginRequestId = '';
+    this.deviceLoginAccessCode = '';
+    this.deviceLoginMode = false;
+    this.deviceLoginIsCurrent = null;
+  }
+
   async continueLogin(): Promise<boolean> {
+    const deviceLoginAttempt = this.deviceLoginMode;
+    const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     this.errorMessage = undefined;
     this.lastError = null;
     try {
       let loginSuccess: boolean = false;
       if (this.needTwoFactor) {
         loginSuccess = await this.performLoginWith2FA();
+        if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
+          return false;
+        }
       } else if (this.needNewDevice) {
         loginSuccess = await this.performLoginWithNewDevice();
       } else {
         this.errorMessage = new AppText(AppTextKey.VERIFICATION_REQUIRED);
+        return false;
+      }
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
         return false;
       }
       if (!loginSuccess) {
@@ -473,6 +717,9 @@ export class LoginViewModel {
       }
       return await this.saveLoginInfo();
     } catch (error) {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
+        return false;
+      }
       this.lastError = error as Object;
       this.logAuthenticationFailure('login continuation', error as Object);
       this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
@@ -485,24 +732,58 @@ export class LoginViewModel {
    */
   private async saveLoginInfo(): Promise<boolean> {
     this.successMessage = undefined;
+    const deviceLogin = this.deviceLoginMode;
+    const deviceLoginRawUserKey = this.deviceLoginRawUserKey;
+    const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     try {
       const authentication = this.getAuthenticationKdf();
       const material = LoginResponseUtil.normalize(this.accessTokenResponse, authentication, this.email);
-      const unlockMasterKey = LoginResponseUtil.sameKdf(authentication, material.params) ? this.masterKey :
-        await CryptoUtil.deriveMasterKey(this.password, material.params);
-      await CryptoUtil.decryptUserKey(material.encryptedUserKey, unlockMasterKey);
+      let unlockMasterKey = '';
+      if (deviceLogin) {
+        if (deviceLoginIsCurrent === null || !deviceLoginIsCurrent()) {
+          throw new Error('Device login was cancelled');
+        }
+        const rawUserKeyBytes = new util.Base64Helper().decodeSync(deviceLoginRawUserKey);
+        try {
+          if (rawUserKeyBytes.length !== 64) {
+            throw new Error('Invalid device login user key');
+          }
+          if (material.encryptedPrivateKey &&
+            !await CryptoUtil.verifyHMAC(material.encryptedPrivateKey, rawUserKeyBytes.slice(32))) {
+            throw new Error('Private key MAC verification failed');
+          }
+        } finally {
+          rawUserKeyBytes.fill(0);
+        }
+      } else {
+        unlockMasterKey = LoginResponseUtil.sameKdf(authentication, material.params) ? this.masterKey :
+          await CryptoUtil.deriveMasterKey(this.password, material.params);
+        await CryptoUtil.decryptUserKey(material.encryptedUserKey, unlockMasterKey);
+      }
+      if (deviceLogin && (deviceLoginIsCurrent === null || !deviceLoginIsCurrent() ||
+        !this.deviceLoginMode || this.deviceLoginRawUserKey !== deviceLoginRawUserKey)) {
+        throw new Error('Device login was cancelled');
+      }
       // 校验完成后才提交凭据事务，失败响应不会覆盖现有账号凭据。
       try {
-        await this.persistLoginInfo(material, unlockMasterKey);
+        await this.persistLoginInfo(material, unlockMasterKey, deviceLoginRawUserKey, deviceLogin ? (): void => {
+          if (!deviceLoginIsCurrent?.() || !this.deviceLoginMode) {
+            throw new Error('Device login was cancelled');
+          }
+          this.deviceLoginCommitting = true;
+        } : undefined);
       } catch (storageError) {
         this.lastError = storageError as Object;
         this.errorMessage = new AppText(AppTextKey.STORAGE_ERROR);
         this.logLocalFailure('Failed to persist login credentials', storageError as Object);
         return false;
+      } finally {
+        this.deviceLoginCommitting = false;
       }
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
       Logger.info(`Login credentials saved: decryptionSource=${material.source}, ` +
         `KDF type=${material.params.kdf}, userKeyVerified=true`);
+      this.clearDeviceLoginSecrets();
       return true;
     } catch (error) {
       this.lastError = error as Object;
@@ -521,7 +802,8 @@ export class LoginViewModel {
     }
   }
 
-  private async persistLoginInfo(material: LoginDecryptionMaterial, unlockMasterKey: string): Promise<void> {
+  private async persistLoginInfo(material: LoginDecryptionMaterial, unlockMasterKey: string,
+    deviceLoginRawUserKey: string, beforeWrite?: () => void): Promise<void> {
     const owner = CredentialStore.ownerKey(this.serverType, this.getNormalizedServerAddress(), this.email);
     const values: Record<string, string> = {};
     values[ACCESS_TOKEN_KEY] = this.accessTokenResponse.access_token;
@@ -532,10 +814,11 @@ export class LoginViewModel {
     values[MASTER_KEY] = unlockMasterKey;
     values[PRIVATE_KEY] = material.encryptedPrivateKey ?? '';
     values[USER_KEY] = material.encryptedUserKey;
+    values[DEVICE_LOGIN_USER_KEY] = this.deviceLoginMode ? deviceLoginRawUserKey : '';
     values[KDF_PARAM_KEY] = JSON.stringify(material.params);
     values[EMAIL_KEY] = this.email.trim().toLowerCase();
     // 整组凭据与登录状态一起提交；写入失败会回滚到原有完整记录。
-    await CredentialStore.replaceLogin(values, owner);
+    await CredentialStore.replaceLogin(values, owner, beforeWrite);
     this.needTwoFactor = false;
     this.needNewDevice = false;
     this.twoFactorToken = '';
@@ -659,6 +942,12 @@ export class LoginViewModel {
     newViewModel.ssoEmail2FaSessionToken = this.ssoEmail2FaSessionToken;
     newViewModel.twoFactorRemember = this.twoFactorRemember;
     newViewModel.twoFactorToken = this.twoFactorToken;
+    newViewModel.deviceLoginMode = this.deviceLoginMode;
+    newViewModel.deviceLoginRawUserKey = this.deviceLoginRawUserKey;
+    newViewModel.deviceLoginRequestId = this.deviceLoginRequestId;
+    newViewModel.deviceLoginAccessCode = this.deviceLoginAccessCode;
+    newViewModel.pendingDeviceLogin = this.pendingDeviceLogin;
+    newViewModel.deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     return newViewModel;
   }
 
@@ -681,6 +970,7 @@ export class LoginViewModel {
     this.needTwoFactor = false;
     this.needNewDevice = false;
     this.twoFactorToken = '';
+    this.cancelDeviceLogin();
     this.twoFactorRemember = false;
     this.twoFactorProvider = TwoFactorProvider.AUTHENTICATOR_APP;
     this.availableTwoFactorProviders = [];
@@ -695,6 +985,7 @@ export class LoginViewModel {
     this.password = '';
     this.masterKey = '';
     this.loginPassword = '';
+    this.clearDeviceLoginSecrets();
 
     Logger.info('Sensitive data cleared from LoginViewModel');
   }
@@ -733,16 +1024,26 @@ export class LoginViewModel {
   }
 
   async doSendEmailLogin(): Promise<boolean> {
+    const deviceLoginAttempt = this.deviceLoginMode;
+    const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     try {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       await this.initializeAsyncDeviceInfo();
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       const request: SendEmailLoginRequest = {
         DeviceIdentifier: this.deviceIdentifier,
         Email: this.email.trim().toLowerCase(),
-        MasterPasswordHash: this.loginPassword,
+        MasterPasswordHash: this.deviceLoginMode ? '' : this.loginPassword,
         SsoEmail2FaSessionToken: this.ssoEmail2FaSessionToken
       }
-      return await sendEmailLogin(request);
+      if (this.deviceLoginMode) {
+        request.AuthRequestId = this.deviceLoginRequestId;
+        request.AuthRequestAccessCode = this.deviceLoginAccessCode;
+      }
+      const sent = await sendEmailLogin(request);
+      return this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent) && sent;
     } catch (error) {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.lastError = error as Object;
       this.logAuthenticationFailure('send email login', error as Object);
       const key = LoginErrorUtil.classify(error as LoginRequestError);
@@ -752,14 +1053,21 @@ export class LoginViewModel {
   }
 
   async doResendNewDeviceOtp(): Promise<boolean> {
+    if (!this.canResendNewDeviceOtp()) return false;
+    const deviceLoginAttempt = this.deviceLoginMode;
+    const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     try {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       await this.initializeAsyncDeviceInfo();
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       const request: ResendNewDeviceOtpRequest = {
         Email: this.email.trim().toLowerCase(),
         MasterPasswordHash: this.loginPassword
       }
-      return await resendNewDeviceOtp(request, this.deviceIdentifier);
+      const sent = await resendNewDeviceOtp(request, this.deviceIdentifier);
+      return this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent) && sent;
     } catch (error) {
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.lastError = error as Object;
       this.logAuthenticationFailure('resend new-device code', error as Object);
       const key = LoginErrorUtil.classify(error as LoginRequestError);

@@ -16,6 +16,7 @@ import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { FormFactorUtil } from '../utils/FormFactorUtil';
 import { LogExportDialog } from '../component/LogExportDialog';
 import { OptionDialog } from '../component/OptionDialog';
+import { DfxManager } from '../dfx/DfxManager';
 
 @Builder
 export function LoginPageBuilder() {
@@ -38,6 +39,10 @@ export struct LoginPage {
   @State loginFeedbackVisible: boolean = false;
   @State codeSendSucceeded: boolean = false;
   @State verificationReasonVisible: boolean = false;
+  @State deviceLoginPending: boolean = false;
+  @State deviceLoginFingerprint: string = '';
+  @State private deviceLoginAttemptActive: boolean = false;
+  private deviceLoginAttemptGeneration: number = 0;
   private exitTime: number = 0;
   private isPc: boolean = FormFactorUtil.isPc();
   pathInfos: NavPathStack = new NavPathStack();
@@ -49,6 +54,22 @@ export struct LoginPage {
     customStyle: false
   })
 
+  private deviceLoginDialogController: CustomDialogController = new CustomDialogController({
+    builder: DeviceLoginWaitDialog({
+      fingerprint: $deviceLoginFingerprint,
+      cancel: () => this.cancelDeviceLogin(true)
+    }),
+    autoCancel: false,
+    alignment: DialogAlignment.Center,
+    customStyle: false,
+    onWillDismiss: (action: DismissDialogAction): void => {
+      if (!this.viewModel.isDeviceLoginCommitting()) {
+        this.cancelDeviceLogin(true, false);
+        action.dismiss();
+      }
+    }
+  })
+
   private serverTypeDialogController: CustomDialogController = new CustomDialogController({
     builder: OptionDialog({
       options: [
@@ -57,6 +78,7 @@ export struct LoginPage {
         { text: $r('app.string.server_self_hosted'), value: ServerType.SELF_HOSTED }
       ],
       onSelect: (value: number) => {
+        this.cancelDeviceLogin();
         this.viewModel.serverType = value as ServerType;
         this.viewModel.clearError();
         this.feedbackVisible = false;
@@ -80,6 +102,7 @@ export struct LoginPage {
         this.isNeed2FA = false;
         this.feedbackVisible = false;
         this.clearVerificationInput();
+        this.cancelDeviceLogin();
       },
       confirm: async (): Promise<void> => {
         await this.handleTwoFactorConfirm();
@@ -88,11 +111,13 @@ export struct LoginPage {
     cancel: () => {
       this.isNeed2FA = false;
       this.clearVerificationInput();
+      this.cancelDeviceLogin();
     },
     onWillDismiss: (action: DismissDialogAction) => {
       if (!this.verificationSubmitting) {
         this.isNeed2FA = false;
         this.clearVerificationInput();
+        this.cancelDeviceLogin();
         action.dismiss();
       }
     },
@@ -110,6 +135,7 @@ export struct LoginPage {
         this.isNeedNewDevice = false;
         this.feedbackVisible = false;
         this.clearVerificationInput();
+        this.cancelDeviceLogin();
       },
       confirm: async (): Promise<void> => {
         await this.handleNewDeviceConfirm();
@@ -118,11 +144,13 @@ export struct LoginPage {
     cancel: () => {
       this.isNeedNewDevice = false;
       this.clearVerificationInput();
+      this.cancelDeviceLogin();
     },
     onWillDismiss: (action: DismissDialogAction) => {
       if (!this.verificationSubmitting) {
         this.isNeedNewDevice = false;
         this.clearVerificationInput();
+        this.cancelDeviceLogin();
         action.dismiss();
       }
     },
@@ -261,26 +289,28 @@ export struct LoginPage {
         }
       }
 
-      // 新设备验证的首封邮件已由服务端发送，此处明确标示为再次发送。
-      Button($r('app.string.login_resend_email_code'))
-        .onClick(async () => {
-          // 新设备验证码重发与 2FA 邮件发送共享防重入状态
-          this.pendingEmailLogin = true;
-            this.codeSendSucceeded = false;
-          const result = await this.viewModel.doResendNewDeviceOtp();
-          if (!result) {
-            this.twoFactorInputError = true;
-            this.feedbackVisible = true;
-            this.twoFactorInputHint = this.getErrorText(AppTextKey.CODE_SEND_FAILED);
-          } else {
-            this.twoFactorInputError = true;
-            this.feedbackVisible = false;
-            this.twoFactorInputHint = $r('app.string.login_code_sent');
-              this.codeSendSucceeded = true;
-          }
-          this.pendingEmailLogin = false;
-        })
-        .enabled(!this.pendingEmailLogin)
+      // 重发接口需要主密码验证值。
+      if (this.viewModel.canResendNewDeviceOtp()) {
+        Button($r('app.string.login_resend_email_code'))
+          .onClick(async () => {
+            // 新设备验证码重发与 2FA 邮件发送共享防重入状态
+            this.pendingEmailLogin = true;
+              this.codeSendSucceeded = false;
+            const result = await this.viewModel.doResendNewDeviceOtp();
+            if (!result) {
+              this.twoFactorInputError = true;
+              this.feedbackVisible = true;
+              this.twoFactorInputHint = this.getErrorText(AppTextKey.CODE_SEND_FAILED);
+            } else {
+              this.twoFactorInputError = true;
+              this.feedbackVisible = false;
+              this.twoFactorInputHint = $r('app.string.login_code_sent');
+                this.codeSendSucceeded = true;
+            }
+            this.pendingEmailLogin = false;
+          })
+          .enabled(!this.pendingEmailLogin)
+      }
     }
   }
 
@@ -298,6 +328,7 @@ export struct LoginPage {
               .type(InputType.Email)
               .onChange((value: string) => {
                 if (value !== this.viewModel.email) {
+                  this.cancelDeviceLogin();
                   this.loginFeedbackVisible = false;
                   this.viewModel.clearError();
                   this.feedbackVisible = false;
@@ -368,6 +399,7 @@ export struct LoginPage {
                   .type(InputType.URL)
                   .onChange((value: string) => {
                     if (value !== this.viewModel.serverAddress) {
+                      this.cancelDeviceLogin();
                       this.loginFeedbackVisible = false;
                       this.viewModel.clearError();
                       this.feedbackVisible = false;
@@ -394,6 +426,15 @@ export struct LoginPage {
                 }
               })
             }
+
+            Button($r('app.string.login_device_action'))
+              .id('login_device_button')
+              .buttonStyle(ButtonStyleMode.TEXTUAL)
+              .fontColor($r('app.color.brand_accent_color'))
+              .enabled(!this.isLoading && !this.deviceLoginPending)
+              .onClick(() => {
+                void this.handleDeviceLogin();
+              })
 
             // 登录流程失败时在主页面提供日志反馈入口，方便尚未登录的用户求助。
             if ((this.feedbackVisible || this.loginFeedbackVisible) && !this.isNeed2FA && !this.isNeedNewDevice) {
@@ -436,6 +477,14 @@ export struct LoginPage {
     .onReady((ctx: NavDestinationContext) => {
       this.pathInfos = ctx.pathStack;
     })
+    .onShown(() => {
+      DfxManager.setCurrentPage('login');
+    })
+    .onHidden((reason: VisibilityChangeReason) => {
+      if (reason === VisibilityChangeReason.TRANSITION || reason === VisibilityChangeReason.APP_STATE) {
+        this.cancelDeviceLogin();
+      }
+    })
     .onBackPressed(() => {
       const currentTime = new Date().getTime();
       if (currentTime - this.exitTime < 2000) {
@@ -448,6 +497,137 @@ export struct LoginPage {
       }
       return true;
     })
+  }
+
+  private async handleDeviceLogin(): Promise<void> {
+    if (this.isLoading || this.deviceLoginPending) {
+      return;
+    }
+    this.feedbackVisible = false;
+    this.loginFeedbackVisible = false;
+    this.verificationReasonVisible = false;
+    this.viewModel.clearError();
+    if (!this.viewModel.email.trim()) {
+      AppErrorDialog.show(this.getUIContext(), $r('app.string.login_error_email_required'), false);
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.viewModel.email.trim())) {
+      AppErrorDialog.show(this.getUIContext(), $r('app.string.login_error_email_invalid'), false);
+      return;
+    }
+    if (this.viewModel.serverType === ServerType.SELF_HOSTED && !this.viewModel.serverAddress.trim()) {
+      AppErrorDialog.show(this.getUIContext(), $r('app.string.login_error_server_required'), false);
+      return;
+    }
+    this.isLoading = true;
+    this.deviceLoginPending = true;
+    this.deviceLoginAttemptActive = true;
+    this.deviceLoginAttemptGeneration++;
+    const attemptGeneration = this.deviceLoginAttemptGeneration;
+    const attemptedEmail = this.viewModel.email.trim().toLowerCase();
+    const attemptedServerType = this.viewModel.serverType;
+    const attemptedServerAddress = this.viewModel.serverAddress.trim();
+    this.deviceLoginFingerprint = '';
+    this.deviceLoginDialogController.open();
+    try {
+      const loginSuccess = await this.viewModel.loginWithDevice(() => this.deviceLoginAttemptActive &&
+        this.deviceLoginAttemptGeneration === attemptGeneration &&
+        this.viewModel.email.trim().toLowerCase() === attemptedEmail &&
+        this.viewModel.serverType === attemptedServerType &&
+        this.viewModel.serverAddress.trim() === attemptedServerAddress,
+        (fingerprint: string) => {
+          this.deviceLoginFingerprint = fingerprint;
+        });
+      if (!this.deviceLoginAttemptActive || this.deviceLoginAttemptGeneration !== attemptGeneration) {
+        return;
+      }
+      this.deviceLoginDialogController.close();
+      if (this.viewModel.needTwoFactor) {
+        if (this.prepareTwoFactorDialog()) {
+          this.isNeed2FA = true;
+          this.twoFactorDialogController.open();
+        } else {
+          this.deviceLoginAttemptActive = false;
+          this.viewModel.cancelDeviceLogin();
+          AppErrorDialog.show(this.getUIContext(), this.getErrorText(AppTextKey.TWO_FACTOR_UNSUPPORTED), false);
+        }
+      } else if (this.viewModel.needNewDevice) {
+        this.isNeedNewDevice = true;
+        this.newDeviceDialogController.open();
+      } else if (loginSuccess) {
+        this.deviceLoginAttemptActive = false;
+        await this.navigateToVault();
+      } else {
+        this.deviceLoginAttemptActive = false;
+        this.loginFeedbackVisible = true;
+        const message = this.isFixedDeviceLoginError() ? this.getDeviceLoginErrorText() :
+          ErrorMessageUtil.getLoginDisplayMessage(this.getUIContext(), this.viewModel.lastError,
+            $r('app.string.login_error_failed'));
+        AppErrorDialog.show(this.getUIContext(), message, false);
+      }
+    } catch (error) {
+      if (this.deviceLoginAttemptActive && this.deviceLoginAttemptGeneration === attemptGeneration) {
+        this.deviceLoginDialogController.close();
+        this.deviceLoginAttemptActive = false;
+        this.loginFeedbackVisible = true;
+        AppErrorDialog.show(this.getUIContext(), ErrorMessageUtil.getLoginDisplayMessage(this.getUIContext(),
+          error as Error, $r('app.string.login_error_failed')), false);
+      }
+    } finally {
+      if (this.deviceLoginAttemptGeneration === attemptGeneration) {
+        this.isLoading = false;
+        this.deviceLoginPending = false;
+        this.deviceLoginFingerprint = '';
+        this.updateUI();
+      }
+    }
+  }
+
+  private cancelDeviceLogin(keepPending: boolean = false, closeDialog: boolean = true): void {
+    if (this.viewModel.isDeviceLoginCommitting()) return;
+    if (!this.deviceLoginAttemptActive) {
+      if (!keepPending) { this.viewModel.cancelDeviceLogin(); }
+      return;
+    }
+    this.deviceLoginAttemptActive = false;
+    this.deviceLoginAttemptGeneration++;
+    this.deviceLoginPending = false;
+    this.isLoading = false;
+    this.deviceLoginFingerprint = '';
+    this.viewModel.cancelDeviceLogin(keepPending);
+    if (this.isNeed2FA) {
+      this.isNeed2FA = false;
+      this.twoFactorDialogController.close();
+    }
+    if (this.isNeedNewDevice) {
+      this.isNeedNewDevice = false;
+      this.newDeviceDialogController.close();
+    }
+    if (closeDialog) { this.deviceLoginDialogController.close(); }
+    this.updateUI();
+  }
+
+  private getDeviceLoginErrorText(): ResourceStr {
+    const message = this.viewModel.lastError ? (this.viewModel.lastError as Error).message : '';
+    if (message === 'device_login_denied') {
+      return $r('app.string.login_device_denied');
+    }
+    if (message === 'device_login_request_expired') {
+      return $r('app.string.login_device_expired');
+    }
+    if (message === 'device_login_request_unavailable') {
+      return $r('app.string.login_device_unavailable');
+    }
+    if (message === 'device_login_rate_limited') {
+      return $r('app.string.login_device_rate_limited');
+    }
+    return this.getErrorText(AppTextKey.LOGIN_FAILED);
+  }
+
+  private isFixedDeviceLoginError(): boolean {
+    const message = this.viewModel.lastError ? (this.viewModel.lastError as Error).message : '';
+    return message === 'device_login_denied' || message === 'device_login_request_expired' ||
+      message === 'device_login_request_unavailable' || message === 'device_login_rate_limited';
   }
 
   @Builder
@@ -537,6 +717,7 @@ export struct LoginPage {
   }
 
   private async performTwoFactorConfirm(): Promise<void> {
+    const generation = this.deviceLoginAttemptGeneration;
     const valueLength = this.viewModel.twoFactorToken.trim().length;
     this.twoFactorInputError = !valueLength;
     if (this.twoFactorInputError) {
@@ -546,6 +727,7 @@ export struct LoginPage {
     }
     this.codeSendSucceeded = false;
     const result = await this.viewModel.continueLogin();
+    if (generation !== this.deviceLoginAttemptGeneration) return;
     if (!result) {
       this.syncVerificationDialogs();
       this.twoFactorInputError = true;
@@ -556,6 +738,7 @@ export struct LoginPage {
     this.updateUI();
     this.isNeed2FA = false;
     this.twoFactorDialogController.close();
+    this.deviceLoginAttemptActive = false;
     await this.navigateToVault();
   }
 
@@ -573,6 +756,7 @@ export struct LoginPage {
   }
 
   private async performNewDeviceConfirm(): Promise<void> {
+    const generation = this.deviceLoginAttemptGeneration;
     const valueLength = this.viewModel.twoFactorToken.trim().length;
     this.twoFactorInputError = !valueLength;
     if (this.twoFactorInputError) {
@@ -582,6 +766,7 @@ export struct LoginPage {
     }
     this.codeSendSucceeded = false;
     const result = await this.viewModel.continueLogin();
+    if (generation !== this.deviceLoginAttemptGeneration) return;
     if (!result) {
       this.syncVerificationDialogs();
       this.twoFactorInputError = true;
@@ -592,6 +777,7 @@ export struct LoginPage {
     this.updateUI();
     this.isNeedNewDevice = false;
     this.newDeviceDialogController.close();
+    this.deviceLoginAttemptActive = false;
     await this.navigateToVault();
   }
 
@@ -684,4 +870,55 @@ export struct LoginPage {
     }
   }
 
+}
+
+@CustomDialog
+struct DeviceLoginWaitDialog {
+  controller: CustomDialogController;
+  @Link fingerprint: string;
+  cancel: () => void = () => {};
+
+  build() {
+    Column() {
+      Scroll() {
+        Column({ space: 8 }) {
+          Text($r('app.string.login_device_wait_title'))
+            .fontSize(20).fontWeight(FontWeight.Medium).width('100%').margin({ bottom: 4 })
+          Text($r('app.string.login_device_wait_message'))
+            .fontSize(16).width('100%')
+          if (this.fingerprint) {
+            Text(this.fingerprint)
+              .fontSize(16).fontWeight(FontWeight.Bold).fontFamily('monospace')
+              .padding(12).borderRadius(8).backgroundColor($r('app.color.secondary_button_background_color'))
+              .width('100%').textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+              .id('login_device_fingerprint')
+          }
+          LoadingProgress()
+            .width(24)
+            .height(24)
+            .color($r('app.color.button_background_color'))
+        }
+        .padding({ left: 24, right: 24, top: 24, bottom: 16 })
+      }
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+
+      Divider()
+
+      Row() {
+        Button($r('app.string.common_cancel'))
+          .layoutWeight(1)
+          .height(48)
+          .fontSize(16)
+          .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .fontColor($r('app.color.button_background_color'))
+          .onClick(() => {
+            this.cancel();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+  }
 }

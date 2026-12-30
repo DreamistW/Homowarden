@@ -60,6 +60,10 @@ export async function accessToken(request: AccessTokenRequest): Promise<AccessTo
     fields.push('newDeviceOtp' as keyof AccessTokenRequest);
   }
 
+  if (request.authRequest) {
+    fields.push('authRequest' as keyof AccessTokenRequest);
+  }
+
   const formBody = toFormUrlEncoded(request, fields);
 
   return client.post('/connect/token', formBody,

@@ -11,6 +11,7 @@ export interface AccessTokenRequest {
   twoFactorProvider?: number;
   twoFactorRemember?: number;
   newDeviceOtp?: string;
+  authRequest?: string;
 }
 
 export interface AccessTokenResponse {

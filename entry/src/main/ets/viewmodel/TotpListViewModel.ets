@@ -3,12 +3,14 @@ import { Cipher, CipherLogin } from '../model/CipherModels';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { CredentialStore } from '../utils/CredentialStore';
-import { CipherItemType, DBTableName, EMAIL_KEY, KDF_PARAM_KEY, MASTER_KEY, PRIVATE_KEY } from '../utils/Constants';
+import { CipherItemType, DBTableName, DEVICE_LOGIN_USER_KEY, EMAIL_KEY, KDF_PARAM_KEY, MASTER_KEY,
+  PRIVATE_KEY, USER_KEY } from '../utils/Constants';
 import { CryptoUtil } from '../utils/CryptoUtil';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
 import { AppText, AppTextKey } from '../localization/AppText';
 import { relationalStore } from '@kit.ArkData';
 import { VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 
 /**
  * 解密包含 TOTP 的登录项，并在查看详情前重新验证主密码
@@ -122,17 +124,18 @@ export class TotpListViewModel {
 
     try {
       // 获取存储的 KDF 参数
-      const kdfParamStr: string = CredentialStore.querySync(KDF_PARAM_KEY);
+      const session = CredentialStore.sessionSync();
+      const kdfParamStr: string = session.values[KDF_PARAM_KEY] ?? '';
       if (!kdfParamStr) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
 
       const kdfParams: PreloginResponse = JSON.parse(kdfParamStr);
-      const storedMasterKey = CredentialStore.querySync(MASTER_KEY);
-      const email = CredentialStore.querySync(EMAIL_KEY);
+      const storedMasterKey = session.values[MASTER_KEY] ?? '';
+      const email = session.values[EMAIL_KEY] ?? '';
 
-      if (!storedMasterKey) {
+      if (!storedMasterKey && !session.values[DEVICE_LOGIN_USER_KEY]) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
@@ -142,7 +145,12 @@ export class TotpListViewModel {
       const derivedMasterKey = await CryptoUtil.deriveMasterKey(passwordInput, params);
 
       // 验证派生的主密钥是否与存储的匹配
-      if (derivedMasterKey === storedMasterKey) {
+      const matches = await VaultCredentialKey.matchesMasterKey(session.values, derivedMasterKey);
+      const current = CredentialStore.sessionSync();
+      if (matches && session.owner === current.owner &&
+        current.values[DEVICE_LOGIN_USER_KEY] === session.values[DEVICE_LOGIN_USER_KEY] &&
+        current.values[MASTER_KEY] === session.values[MASTER_KEY] &&
+        current.values[USER_KEY] === session.values[USER_KEY]) {
         return true;
       } else {
         this.errorMessage = new AppText(AppTextKey.MASTER_PASSWORD_WRONG);

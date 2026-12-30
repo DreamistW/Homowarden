@@ -13,6 +13,7 @@ import {
   DBTableName,
   EMAIL_KEY,
   FilterType,
+  DEVICE_LOGIN_USER_KEY,
   KDF_PARAM_KEY,
   MASTER_KEY,
   PRIVATE_KEY,
@@ -41,6 +42,7 @@ import { VaultChangeNotifier } from '../utils/VaultChangeNotifier';
 import { VaultSyncKeyGuard } from '../utils/VaultSyncKeyGuard';
 import { VaultBaseline, VaultListCache, VaultListCacheContext, VaultListStats } from '../utils/VaultListCache';
 import { NativeDecryptBatchResult, NativeVaultDecrypt } from '../utils/NativeVaultDecrypt';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 
 /** 每个调用方独立携带加载计划，避免共享请求让另一窗口跳过自己的列表加载。 */
 interface VaultSyncRun {
@@ -65,6 +67,13 @@ interface VaultLoadRun {
   counts: VaultLoadCounts;
   databaseReadMs: number;
   decryptMs: number;
+}
+
+function credentialKeySnapshotMatches(owner: string, values: Record<string, string>): boolean {
+  const current = CredentialStore.sessionSync();
+  return current.owner === owner && current.values[USER_KEY] === values[USER_KEY] &&
+    current.values[MASTER_KEY] === values[MASTER_KEY] &&
+    current.values[DEVICE_LOGIN_USER_KEY] === values[DEVICE_LOGIN_USER_KEY];
 }
 
 /** 每批同时解密的条目数。只重叠异步密码学调用，不把密钥复制到工作线程。 */
@@ -188,8 +197,11 @@ export class VaultViewModel {
         return false;
       }
       failureReason = 'user_key_unwrap_failed';
-      const symmetricKey = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '',
-        session.values[MASTER_KEY] ?? '');
+      const symmetricKey = await VaultCredentialKey.resolve(session.values);
+      if (!credentialKeySnapshotMatches(session.owner, session.values)) {
+        this.logCacheMiss(operationId, startedAt, 'key_snapshot_changed');
+        return false;
+      }
       if (!VaultViewModel.isSessionActive()) {
         this.logCacheMiss(operationId, startedAt, 'session_inactive');
         return false;
@@ -548,8 +560,11 @@ export class VaultViewModel {
         VaultDiagnostics.recordCipherInput(counts, cipher);
       }
       progress.phase = 'user_wrap';
-      const symmetricKey = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
-      await VaultSyncKeyGuard.verify(response, session.values[MASTER_KEY] ?? '', symmetricKey);
+      const symmetricKey = await VaultCredentialKey.resolve(session.values);
+      if (!credentialKeySnapshotMatches(session.owner, session.values)) {
+        throw new Error('vault_sync_session_changed');
+      }
+      await VaultSyncKeyGuard.verify(response, session.values[MASTER_KEY] ?? '', symmetricKey, session.values);
       progress.phase = 'snapshot_validation';
       const snapshot = VaultDelta.capture(response);
       let index: VaultDeltaIndex | null = null;
@@ -1044,8 +1059,8 @@ export class VaultViewModel {
       (!shouldApplyResult || shouldApplyResult());
 
     run.phase = 'user_wrap';
-    const symmetricKey = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
-    if (!isCurrent()) {
+    const symmetricKey = await VaultCredentialKey.resolve(session.values);
+    if (!isCurrent() || !credentialKeySnapshotMatches(session.owner, session.values)) {
       run.result = 'stale';
       return;
     }
@@ -2135,17 +2150,18 @@ export class VaultViewModel {
 
     try {
       // 获取存储的 KDF 参数
-      const kdfParamStr: string = CredentialStore.querySync(KDF_PARAM_KEY);
+      const session = CredentialStore.sessionSync();
+      const kdfParamStr: string = session.values[KDF_PARAM_KEY] ?? '';
       if (!kdfParamStr) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
 
       const kdfParams: PreloginResponse = JSON.parse(kdfParamStr);
-      const storedMasterKey = CredentialStore.querySync(MASTER_KEY);
-      const email = CredentialStore.querySync(EMAIL_KEY);
+      const storedMasterKey = session.values[MASTER_KEY] ?? '';
+      const email = session.values[EMAIL_KEY] ?? '';
 
-      if (!storedMasterKey) {
+      if (!storedMasterKey && !session.values[DEVICE_LOGIN_USER_KEY]) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
@@ -2155,7 +2171,12 @@ export class VaultViewModel {
       const derivedMasterKey = await CryptoUtil.deriveMasterKey(passwordInput, params);
 
       // 验证派生的主密钥是否与存储的匹配
-      if (derivedMasterKey === storedMasterKey) {
+      const matches = await VaultCredentialKey.matchesMasterKey(session.values, derivedMasterKey);
+      const current = CredentialStore.sessionSync();
+      if (matches && session.owner === current.owner &&
+        current.values[USER_KEY] === session.values[USER_KEY] &&
+        current.values[MASTER_KEY] === session.values[MASTER_KEY] &&
+        current.values[DEVICE_LOGIN_USER_KEY] === session.values[DEVICE_LOGIN_USER_KEY]) {
         return true;
       } else {
         this.errorMessage = new AppText(AppTextKey.MASTER_PASSWORD_WRONG);

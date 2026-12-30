@@ -2,6 +2,7 @@
 export enum AppTextKey {
   RATE_LIMITED = 'login_error_rate_limited',
   EMAIL_UNVERIFIED = 'login_error_email_unverified',
+  ACCOUNT_NOT_FOUND = 'login_error_account_not_found',
   ACCOUNT_DISABLED = 'login_error_account_disabled',
   SSO_REQUIRED = 'login_error_sso_required',
   ACCOUNT_MIGRATION_REQUIRED = 'login_error_account_migration_required',

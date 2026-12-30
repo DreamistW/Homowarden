@@ -8,6 +8,8 @@ export class AppTextResolver {
         return $r('app.string.login_error_rate_limited');
       case AppTextKey.EMAIL_UNVERIFIED:
         return $r('app.string.login_error_email_unverified');
+      case AppTextKey.ACCOUNT_NOT_FOUND:
+        return $r('app.string.login_error_account_not_found');
       case AppTextKey.ACCOUNT_DISABLED:
         return $r('app.string.login_error_account_disabled');
       case AppTextKey.SSO_REQUIRED:

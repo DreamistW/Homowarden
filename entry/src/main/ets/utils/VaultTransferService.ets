@@ -8,7 +8,8 @@ import { CipherDetailViewModel } from '../viewmodel/CipherDetailViewModel';
 import { CipherDisplayNameKind } from '../model/CipherModels';
 import { CryptoUtil } from './CryptoUtil';
 import { CipherItemType } from './Constants';
-import { MASTER_KEY, USER_KEY } from './Constants';
+import { DEVICE_LOGIN_USER_KEY, MASTER_KEY, USER_KEY } from './Constants';
+import { VaultCredentialKey } from './VaultCredentialKey';
 import { CredentialStore } from './CredentialStore';
 import { VaultChangeNotifier } from './VaultChangeNotifier';
 import { VaultImportPreview, VaultTransferCodec, VaultTransferFormat } from './VaultTransferCodec';
@@ -67,8 +68,11 @@ export class VaultTransferService {
     const vault = new VaultViewModel();
     const encrypted: Cipher[] = [];
     try {
-      vault.symmetricKey = await CryptoUtil.decryptUserKey(CredentialStore.querySync(USER_KEY),
-        CredentialStore.querySync(MASTER_KEY));
+      this.assertSession();
+      const session = CredentialStore.sessionSync();
+      vault.symmetricKey = await VaultCredentialKey.resolve(session.values);
+      this.assertSessionKey(session.owner, session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '',
+        session.values[DEVICE_LOGIN_USER_KEY] ?? '');
       for (const item of items) {
         this.assertSession();
         encrypted.push(await this.encryptCipher(item, vault.symmetricKey));
@@ -88,6 +92,15 @@ export class VaultTransferService {
       vault.symmetricKey = '';
       vault.allCiphers = [];
       encrypted.length = 0;
+    }
+  }
+
+  private assertSessionKey(owner: string, wrappedKey: string, masterKey: string, deviceKey: string): void {
+    const current = CredentialStore.sessionSync();
+    if (current.owner !== owner || (current.values[USER_KEY] ?? '') !== wrappedKey ||
+      (current.values[MASTER_KEY] ?? '') !== masterKey ||
+      (current.values[DEVICE_LOGIN_USER_KEY] ?? '') !== deviceKey) {
+      throw new Error('vault_session_changed');
     }
   }
 
