@@ -23,7 +23,6 @@ import { CustomFieldEditItem } from '../component/CustomFieldEditItem';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
 import { AppToast } from '../utils/AppToast';
-import { Logger } from '@nzy/logger';
 import { DataPreferences } from '@abner/datastore';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -419,7 +418,6 @@ export struct CipherDetailPage {
       }
     } catch (error) {
       if (loadRevision !== this.detailLoadRevision) { return; }
-      Logger.error('Failed to load cipher detail:', error);
       this.isEditable = false;
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_load_failed'));
     } finally {
@@ -540,7 +538,6 @@ export struct CipherDetailPage {
       this.changeEditMode(false);
       AppToast.show(this.getUIContext(), $r('app.string.common_success'));
     } catch (error) {
-      Logger.error('Failed to save cipher:', error);
       AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.error_save_failed'));
     } finally {
       this.isSaving = false;
@@ -605,7 +602,6 @@ export struct CipherDetailPage {
       VaultChangeNotifier.setUpdatedCipher(this.cipher);
       AppToast.show(this.getUIContext(), $r('app.string.common_success'));
     } catch (error) {
-      Logger.error('Failed to update favorite:', error);
       AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.error_save_failed'));
     } finally {
       this.isFavoriteSaving = false;
@@ -626,7 +622,6 @@ export struct CipherDetailPage {
       // 显示成功提示
       AppToast.show(this.getUIContext(), $r('app.string.common_success'));
     } catch (error) {
-      Logger.error('Failed to restore cipher:', error);
       AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.error_save_failed'));
     }
   }
@@ -1420,7 +1415,6 @@ export struct CipherDetailPage {
       const isRealDelete = this.cipher.deletedDate ? true : false;
       VaultChangeNotifier.markLocalChangePending();
       const changedCipher = await this.viewModel.deleteCipher(this.cipher, isRealDelete);
-      Logger.info('Cipher deleted successfully');
 
       // 显示成功提示
       AppToast.show(this.getUIContext(), $r('app.string.common_delete_success'));
@@ -1435,7 +1429,6 @@ export struct CipherDetailPage {
       DetailRouter.closeDetail();
       return true;
     } catch (error) {
-      Logger.error('Failed to delete cipher:', error);
 
       // 显示失败提示
       AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.error_delete_failed'));
@@ -1468,7 +1461,6 @@ export struct CipherDetailPage {
       AppToast.show(this.getUIContext(), $r('app.string.totp_copied'));
     } catch (error) {
       const err = error as BusinessError;
-      Logger.error(`Failed to paste, error message: ${err.message}}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.share_copy_failed'));
     }
   }

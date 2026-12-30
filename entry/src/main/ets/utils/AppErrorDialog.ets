@@ -1,4 +1,3 @@
-import { Logger } from '@nzy/logger';
 import { ErrorMessageUtil } from './ErrorMessageUtil';
 
 interface InlineErrorTarget {
@@ -71,7 +70,6 @@ export class AppErrorDialog {
         message: AppErrorDialog.messageWithHelp(uiContext, message, includeSettingsHelp),
         buttons: [{ text: $r('app.string.common_got_it'), color: '#2777DA', primary: true }]
       }).catch(() => {
-        Logger.error('Failed to display error dialog');
       }).finally(() => {
         AppErrorDialog.showing = false;
         AppErrorDialog.currentMessage = '';
@@ -84,7 +82,6 @@ export class AppErrorDialog {
       AppErrorDialog.showing = false;
       AppErrorDialog.currentMessage = '';
       AppErrorDialog.pending = [];
-      Logger.error('Failed to display error dialog');
     }
   }
 }

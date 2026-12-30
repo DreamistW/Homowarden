@@ -1,4 +1,3 @@
-import { Logger } from '@nzy/logger';
 import { DataPreferences } from '@abner/datastore';
 import { DEVICE_ID_KEY, DeviceType } from './Constants';
 import { DeviceInfo } from '../model/DeviceInfo';
@@ -81,9 +80,7 @@ export class DeviceUtil {
           }
         });
       });
-      Logger.info('Generated new device identifier');
     } else {
-      Logger.info('Retrieved existing device identifier');
     }
     // 即使上次 flush 失败后缓存已有值，也必须确认落盘才返回身份。
     await DataPreferences.getInstance().flushPromise();
@@ -162,7 +159,6 @@ export class DeviceUtil {
    */
   static async clearDeviceIdentifier(): Promise<void> {
     DataPreferences.getInstance().delete(DEVICE_ID_KEY);
-    Logger.info('Device identifier cleared from DataStore');
   }
 
   // 生成时间戳

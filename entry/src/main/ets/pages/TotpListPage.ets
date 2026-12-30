@@ -1,3 +1,5 @@
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { Cipher, CipherDetailParams } from '../model/CipherModels';
 import { TotpListItem } from '../component/TotpListItem';
@@ -103,6 +105,14 @@ export struct TotpListPage {
         // 只记录本次读取的修订号，不把旧结果标记成新数据。
         this.loadedRevision = revision;
       }
+    } catch (error) {
+      if (generation === this.loadGeneration) {
+        DfxManager.report('usage', 'totp_failed', {
+          action: 'load', stage: 'load', err: DfxErrorCategory.OTHER,
+          sys_code: DfxManager.extractSysCode(error as Object)
+        });
+      }
+      throw error as Error;
     } finally {
       if (generation === this.loadGeneration) { this.isLoading = false; }
     }

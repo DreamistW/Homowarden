@@ -1,7 +1,6 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { AppToast } from '../utils/AppToast';
-import { Logger } from '@nzy/logger';
 import { common, Want } from '@kit.AbilityKit';
 import { AdaptiveIconButton } from './AdaptiveButton';
 import { CipherFormAction } from './CipherFormAction';
@@ -226,7 +225,6 @@ export struct CipherDetailTextItem {
       AppToast.show(this.getUIContext(), $r('app.string.totp_copied'));
     } catch (error) {
       const err = error as BusinessError;
-      Logger.error(`Failed to paste, error message: ${err.message}}`);
     }
   }
 
@@ -249,11 +247,9 @@ export struct CipherDetailTextItem {
         uri: uri
       };
       context.startAbility(want).catch((err: Error) => {
-        Logger.error(`Failed to open uri. Error: ${err.message}`);
         AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_website'));
       });
     } catch (err) {
-      Logger.error(`Failed to open uri. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_website'));
     }
   }

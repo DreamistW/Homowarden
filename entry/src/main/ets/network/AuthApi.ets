@@ -7,6 +7,8 @@ import { ResendNewDeviceOtpRequest, SendEmailLoginRequest } from '../model/SendE
 import { getServerEndpoints } from './ServerEndpointResolver';
 import { AUTH_TIMEOUT_MS, AuthProtocolUtil } from '../utils/AuthProtocolUtil';
 import { logLoginEnvironment } from './LoginDiagnostics';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 
 
 // 预登录接口
@@ -102,30 +104,48 @@ export async function refreshToken(request: RefreshTokenRequest, identityBaseUrl
 }
 
 export async function sendEmailLogin(request: SendEmailLoginRequest): Promise<boolean> {
-  const endpoints = await getServerEndpoints();
-  const baseURL = endpoints.apiBaseUrl;
-  const client = createHttpClient(baseURL, { timeout: AUTH_TIMEOUT_MS });
+  const endpoints = await getServerEndpoints().catch((error: Object) => {
+    DfxManager.report('auth', 'new_device_otp', {
+      action: 'failed',
+      err: safeDfxNetworkError(error)
+    });
+    return Promise.reject(error);
+  });
+  const client = createHttpClient(endpoints.apiBaseUrl, { timeout: AUTH_TIMEOUT_MS });
   return client.post('/two-factor/send-email-login', request, {
     headers: {
       'origin': AuthProtocolUtil.origin(endpoints.vaultBaseUrl),
       'Content-Type': 'application/json',
     }
   }).then((response: AxiosResponse) => {
-    if (response.status === 200) {
-      return true;
+    if (response.status !== 200) {
+      throw new Error(`send_email_login_failed_http_${response.status}`);
     }
-    throw new Error(`send_email_login_failed_http_${response.status}`);
-  })
+    DfxManager.report('auth', 'new_device_otp', { action: 'sent', err: 'none' });
+    return true;
+  }).catch((error: Object) => {
+    DfxManager.report('auth', 'new_device_otp', {
+      action: 'failed',
+      err: safeDfxNetworkError(error)
+    });
+    return Promise.reject(error);
+  });
 }
 
 export async function resendNewDeviceOtp(request: ResendNewDeviceOtpRequest,
   deviceIdentifier: string): Promise<boolean> {
   if (!deviceIdentifier) {
+    DfxManager.report('auth', 'new_device_otp', { action: 'failed', err: 'other' });
     throw new Error('Missing device identifier');
   }
-  const endpoints = await getServerEndpoints();
-  const baseURL = endpoints.apiBaseUrl;
-  const client = createHttpClient(baseURL, { timeout: AUTH_TIMEOUT_MS });
+  const endpoints = await getServerEndpoints().catch((error: Object) => {
+    DfxManager.report('auth', 'new_device_otp', {
+      action: 'failed',
+      err: safeDfxNetworkError(error)
+    });
+    return Promise.reject(error);
+  });
+  const client = createHttpClient(endpoints.apiBaseUrl, { timeout: AUTH_TIMEOUT_MS });
   return client.post('/accounts/resend-new-device-otp', request, {
     headers: {
       'origin': AuthProtocolUtil.origin(endpoints.vaultBaseUrl),
@@ -133,9 +153,25 @@ export async function resendNewDeviceOtp(request: ResendNewDeviceOtpRequest,
       'Content-Type': 'application/json',
     }
   }).then((response: AxiosResponse) => {
-    if (response.status === 200) {
-      return true;
+    if (response.status !== 200) {
+      throw new Error(`resend_new_device_otp_failed_http_${response.status}`);
     }
-    throw new Error(`resend_new_device_otp_failed_http_${response.status}`);
-  })
+    DfxManager.report('auth', 'new_device_otp', { action: 'resent', err: 'none' });
+    return true;
+  }).catch((error: Object) => {
+    DfxManager.report('auth', 'new_device_otp', {
+      action: 'failed',
+      err: safeDfxNetworkError(error)
+    });
+    return Promise.reject(error);
+  });
+}
+
+/** 网络错误分类仅作为 DFX 标签，分类异常回退为固定值。 */
+function safeDfxNetworkError(error: Object): string {
+  try {
+    return String(DfxErrorClassifier.fromNetworkError(error));
+  } catch (_) {
+    return 'other';
+  }
 }

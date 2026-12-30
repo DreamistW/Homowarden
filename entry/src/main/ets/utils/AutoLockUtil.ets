@@ -1,6 +1,7 @@
 import { DataPreferences } from '@abner/datastore';
-import { Logger } from '@nzy/logger';
 import { AUTO_LOCK_TIMEOUT, AutoLockTimeout } from './Constants';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 
 const LEGACY_AUTO_LOCK_ENABLED = 1;
 
@@ -17,14 +18,19 @@ export class AutoLockUtil {
       }
       return normalizedValue;
     } catch (error) {
-      Logger.error(`Failed to load auto-lock timeout. Error: ${JSON.stringify(error)}`);
+      AutoLockUtil.reportFailure('load', error as Object);
       return AutoLockTimeout.NEVER;
     }
   }
 
   static setTimeoutSeconds(timeoutSeconds: number): AutoLockTimeout {
     const normalizedValue = AutoLockUtil.normalizeTimeout(timeoutSeconds);
-    DataPreferences.getInstance().putSync(AUTO_LOCK_TIMEOUT, normalizedValue);
+    try {
+      DataPreferences.getInstance().putSync(AUTO_LOCK_TIMEOUT, normalizedValue);
+    } catch (error) {
+      AutoLockUtil.reportFailure('save', error as Object);
+      throw error as Error;
+    }
     AutoLockUtil.recordActivity();
     return normalizedValue;
   }
@@ -39,6 +45,13 @@ export class AutoLockUtil {
       return false;
     }
     return currentTimeMs - AutoLockUtil.lastActivityAtMs >= timeoutSeconds * 1000;
+  }
+
+  private static reportFailure(stage: string, error: Object): void {
+    DfxManager.report('usage', 'security_setting_failed', {
+      feature: 'auto_lock', stage: stage, err: DfxErrorCategory.STORAGE_ERROR,
+      sys_code: DfxManager.extractSysCode(error)
+    });
   }
 
   private static normalizeTimeout(timeoutSeconds: number): AutoLockTimeout {

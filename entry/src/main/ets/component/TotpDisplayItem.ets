@@ -1,7 +1,8 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { AppToast } from '../utils/AppToast';
-import { Logger } from '@nzy/logger';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { TOTPUtil } from '../utils/TOTPUtil';
 import { AdaptiveIconButton } from './AdaptiveButton';
 import { CIPHER_DETAIL_LABEL_GAP, CIPHER_DETAIL_VIEW_ROW_PADDING } from '../utils/Constants';
@@ -41,8 +42,7 @@ export struct TotpDisplayItem {
       // 格式化为 3+3 格式，便于阅读
       this.currentCode = `${code.substring(0, 3)} ${code.substring(3)}`;
       this.remainingSeconds = TOTPUtil.getRemainingSeconds();
-    } catch (error) {
-      Logger.error(`Failed to update code: ${JSON.stringify(error)}`);
+    } catch (_) {
       this.currentCode = '------';
     }
   }
@@ -93,8 +93,10 @@ export struct TotpDisplayItem {
       await systemPasteboard.setData(pasteData);
       AppToast.show(this.getUIContext(), $r('app.string.totp_copied'));
     } catch (error) {
-      const err = error as BusinessError;
-      Logger.error(`Failed to copy code: ${err.message}`);
+      DfxManager.report('usage', 'totp_failed', {
+        action: 'copy', source: 'detail', stage: 'clipboard', err: DfxErrorCategory.OTHER,
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.totp_copy_failed'));
     }
   }

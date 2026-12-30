@@ -1,7 +1,6 @@
 import { Context } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { DataPreferences } from '@abner/datastore';
-import { Logger } from '@nzy/logger';
 import { CredentialDatabase, CredentialSnapshot } from './CredentialDatabase';
 import { LegacyAssetSource, LegacyCredentialMigration } from './LegacyCredentialMigration';
 import { RefreshTokenResponse } from '../model/RefreshToken';
@@ -69,15 +68,11 @@ export class CredentialStore {
         oldPreferences.putSync(LOGIN_STATUS_KEY, database.readSync()?.loggedIn ? 1 : 0);
         await oldPreferences.flush();
       } catch (_) {
-        Logger.warn('Login status preference mirror failed; database remains authoritative');
       }
       CredentialStore.database = database;
       await QuickEntryManager.updateLoginState(database.readSync()?.loggedIn ?? false);
-      Logger.info('Encrypted credential database ready');
     } catch (error) {
       const failure = CredentialStorageError.wrap(error as Error, fallback);
-      Logger.error(`Credential storage initialization failed: phase=${phase}, ` +
-        `code=${failure.code}, reason=${failure.reason}`);
       database?.close();
       throw failure;
     }
@@ -113,7 +108,6 @@ export class CredentialStore {
       CredentialStore.database = database;
       CredentialStore.mirrorStatus(false);
       await QuickEntryManager.updateLoginState(false);
-      Logger.info('Local credential storage repaired; login required');
     })();
     CredentialStore.repairOperation = repair.catch((error: Error) => {
       CredentialStore.initialization = null;
@@ -177,7 +171,6 @@ export class CredentialStore {
     await LegacyCredentialMigration.run(database, new LegacyAssetSource(), true, owner);
     CredentialStore.mirrorStatus(true);
     await QuickEntryManager.updateLoginState(true);
-    Logger.info('Login credentials committed to encrypted database');
   }
 
   static async applyRefresh(snapshot: CredentialSnapshot, response: RefreshTokenResponse): Promise<void> {
@@ -186,7 +179,6 @@ export class CredentialStore {
       throw new Error('Credential session changed');
     }
     await CredentialStore.getDatabase().refresh(snapshot, response);
-    Logger.info('Refreshed tokens committed to encrypted database');
   }
 
   static async clear(): Promise<void> {
@@ -203,9 +195,7 @@ export class CredentialStore {
       DataPreferences.getInstance().putSync(AUTO_LOCK_TIMEOUT, 0);
       await DataPreferences.getInstance().flushPromise();
     } catch (_) {
-      Logger.warn('Logout preference reset failed; database credentials remain cleared');
     }
-    Logger.info('Database credentials cleared');
   }
 
   static async deactivate(): Promise<void> {
@@ -219,7 +209,6 @@ export class CredentialStore {
     try {
       DataPreferences.getInstance().putSync(LOGIN_STATUS_KEY, loggedIn ? 1 : 0);
     } catch (_) {
-      Logger.warn('Login status preference mirror failed; database remains authoritative');
     }
   }
 }

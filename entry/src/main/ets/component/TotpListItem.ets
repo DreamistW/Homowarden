@@ -2,8 +2,9 @@ import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { AppToast } from '../utils/AppToast';
 import { Cipher } from '../model/CipherModels';
 import { TOTPUtil } from '../utils/TOTPUtil';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { CipherFormAction } from './CipherFormAction';
 
 /**
@@ -72,8 +73,10 @@ export struct TotpListItem {
       await systemPasteboard.setData(pasteData);
       AppToast.show(this.getUIContext(), $r('app.string.totp_copied'));
     } catch (error) {
-      const err = error as BusinessError;
-      Logger.error(`Failed to copy code: ${err.message}`);
+      DfxManager.report('usage', 'totp_failed', {
+        action: 'copy', source: 'list', stage: 'clipboard', err: DfxErrorCategory.OTHER,
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.totp_copy_failed'));
     }
   }

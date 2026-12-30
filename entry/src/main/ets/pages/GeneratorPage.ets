@@ -2,9 +2,10 @@ import { BackgroundErrorIndicator } from '../component/BackgroundErrorIndicator'
 import { BackgroundErrorStore } from '../utils/BackgroundErrorStore';
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { Context } from '@kit.AbilityKit';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { relationalStore } from '@kit.ArkData';
-import { Logger } from '@nzy/logger';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { CipherFormAction } from '../component/CipherFormAction';
 import { FormSwitchRow } from '../component/FormSwitchRow';
 import { CIPHER_CONTENT_WIDTH } from '../component/CipherForm';
@@ -141,6 +142,7 @@ export struct GeneratorPage {
 
   // 依据当前密码选项生成密码，成功后写入历史记录
   private async regeneratePassword(requestId: number): Promise<void> {
+    let stage = 'generate';
     try {
       const value: string = await PasswordGenerator.generate({
         length: this.length,
@@ -156,12 +158,18 @@ export struct GeneratorPage {
       }
       this.output = value;
       if (value.length > 0) {
+        stage = 'history_save';
         await this.saveToHistory(value, GeneratorRecordType.PASSWORD);
         BackgroundErrorStore.clear('generator');
       }
     } catch (err) {
-      const error = err as Error;
-      Logger.error(`Failed to generate password: ${error.message}`);
+      if (requestId === this.generationRequestId || stage === 'history_save') {
+        DfxManager.report('usage', 'generator_failed', {
+          source: 'page', action: 'password', stage: stage,
+          err: stage === 'history_save' ? DfxErrorCategory.STORAGE_ERROR : DfxErrorCategory.OTHER,
+          sys_code: DfxManager.extractSysCode(err as Object)
+        });
+      }
       BackgroundErrorStore.setError('generator', err as Object, $r('app.string.error_save_failed'));
     }
   }
@@ -179,6 +187,7 @@ export struct GeneratorPage {
     if (hostContext === undefined || hostContext === null) {
       return;
     }
+    let stage = 'generate';
     try {
       const value: string = await UsernameGenerator.generate({
         type: this.usernameType,
@@ -191,12 +200,18 @@ export struct GeneratorPage {
       }
       this.output = value;
       if (value.length > 0) {
+        stage = 'history_save';
         await this.saveToHistory(value, GeneratorRecordType.USERNAME);
         BackgroundErrorStore.clear('generator');
       }
     } catch (err) {
-      const error = err as BusinessError;
-      Logger.error(`Failed to generate username: ${error.message}`);
+      if (requestId === this.generationRequestId || stage === 'history_save') {
+        DfxManager.report('usage', 'generator_failed', {
+          source: 'page', action: 'username', stage: stage,
+          err: stage === 'history_save' ? DfxErrorCategory.STORAGE_ERROR : DfxErrorCategory.OTHER,
+          sys_code: DfxManager.extractSysCode(err as Object)
+        });
+      }
       BackgroundErrorStore.setError('generator', err as Object, $r('app.string.error_save_failed'));
     }
   }
@@ -223,8 +238,10 @@ export struct GeneratorPage {
       await systemPasteboard.setData(pasteData);
       AppToast.show(this.getUIContext(), $r('app.string.generator_copied'));
     } catch (error) {
-      const err = error as BusinessError;
-      Logger.error(`Failed to copy generated value: ${err.message}`);
+      DfxManager.report('usage', 'generator_failed', {
+        source: 'page', stage: 'clipboard', err: DfxErrorCategory.OTHER,
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.share_copy_failed'));
     }
   }

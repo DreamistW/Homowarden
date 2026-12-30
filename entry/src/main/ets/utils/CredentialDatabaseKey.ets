@@ -4,7 +4,6 @@ import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CryptoUtil } from './CryptoUtil';
-import { Logger } from '@nzy/logger';
 import { CredentialStorageError, CredentialStorageFailure } from './CredentialStorageError';
 
 /** 启动时创建并复用凭据库随机密钥；不保存登录令牌，不轮换密钥。 */
@@ -68,7 +67,6 @@ export class CredentialDatabaseKey {
         throw new CredentialStorageError(CredentialStorageFailure.KEY_VERIFY);
       }
       if (created) {
-        Logger.info('Credential database key created in Asset Store');
       }
       return saved;
     } finally {

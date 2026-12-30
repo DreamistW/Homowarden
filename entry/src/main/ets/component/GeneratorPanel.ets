@@ -1,8 +1,8 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { Context } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
 import { relationalStore } from '@kit.ArkData';
-import { Logger } from '@nzy/logger';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { AdaptiveIconButton } from './AdaptiveButton';
 import { AppDropdown } from './AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
@@ -89,6 +89,7 @@ export struct GeneratorPanel {
 
   // 依据当前密码选项生成密码，成功后写入历史记录
   private async regeneratePassword(requestId: number): Promise<void> {
+    let stage = 'generate';
     try {
       const value: string = await PasswordGenerator.generate({
         length: this.length,
@@ -104,11 +105,17 @@ export struct GeneratorPanel {
       }
       this.output = value;
       if (value.length > 0) {
+        stage = 'history_save';
         await this.saveToHistory(value, GeneratorRecordType.PASSWORD);
       }
     } catch (err) {
-      const error = err as Error;
-      Logger.error(`Failed to generate password: ${error.message}`);
+      if (requestId === this.generationRequestId || stage === 'history_save') {
+        DfxManager.report('usage', 'generator_failed', {
+          source: 'cipher_form', action: 'password', stage: stage,
+          err: stage === 'history_save' ? DfxErrorCategory.STORAGE_ERROR : DfxErrorCategory.OTHER,
+          sys_code: DfxManager.extractSysCode(err as Object)
+        });
+      }
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_unknown'));
     }
   }
@@ -126,6 +133,7 @@ export struct GeneratorPanel {
     if (hostContext === undefined || hostContext === null) {
       return;
     }
+    let stage = 'generate';
     try {
       const value: string = await UsernameGenerator.generate({
         type: this.usernameType,
@@ -138,11 +146,17 @@ export struct GeneratorPanel {
       }
       this.output = value;
       if (value.length > 0) {
+        stage = 'history_save';
         await this.saveToHistory(value, GeneratorRecordType.USERNAME);
       }
     } catch (err) {
-      const error = err as BusinessError;
-      Logger.error(`Failed to generate username: ${error.message}`);
+      if (requestId === this.generationRequestId || stage === 'history_save') {
+        DfxManager.report('usage', 'generator_failed', {
+          source: 'cipher_form', action: 'username', stage: stage,
+          err: stage === 'history_save' ? DfxErrorCategory.STORAGE_ERROR : DfxErrorCategory.OTHER,
+          sys_code: DfxManager.extractSysCode(err as Object)
+        });
+      }
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_unknown'));
     }
   }

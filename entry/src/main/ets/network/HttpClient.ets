@@ -1,5 +1,4 @@
 import axios, { AxiosError, AxiosRequestConfig, AxiosResponse, InternalAxiosRequestConfig } from '@ohos/axios';
-import { Logger } from '@nzy/logger';
 import {
   Header_Client_Name,
   Header_Client_Version,
@@ -12,9 +11,11 @@ import { DataPreferences } from '@abner/datastore';
 import { util } from '@kit.ArkTS';
 import { ServerConfig } from '../model/ServerConfig';
 import { LocaleUtil } from '../localization/LocaleUtil';
-import { LogSanitizer } from '../utils/LogSanitizer';
+import { SafeLogger } from '../utils/SafeLogger';
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { bundleManager } from '@kit.AbilityKit';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 
 let applicationUserAgent = '';
 
@@ -37,7 +38,12 @@ const DIAGNOSTIC_AUTH_PATHS: Array<string> = [
   '/accounts/resend-new-device-otp',
   '/auth-requests/pending'
 ];
-const MAX_DIAGNOSTIC_BODY_LENGTH = 8 * 1024;
+const HTTP_METHODS: string[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+const AXIOS_ERROR_CODES: string[] = [
+  'ECONNABORTED', 'ETIMEDOUT', 'ERR_BAD_OPTION_VALUE', 'ERR_BAD_OPTION', 'ERR_NETWORK',
+  'ERR_FR_TOO_MANY_REDIRECTS', 'ERR_DEPRECATED', 'ERR_BAD_RESPONSE', 'ERR_BAD_REQUEST',
+  'ERR_CANCELED', 'ERR_NOT_SUPPORT', 'ERR_INVALID_URL'
+];
 
 /**
  * 创建带客户端标识、语言协商和统一错误日志的 HTTP 客户端
@@ -55,14 +61,12 @@ export function createHttpClient(baseURL: string, config?: AxiosRequestConfig) {
       config.headers['device-type'] = DeviceUtil.getDeviceType();
       config.headers['Accept-Language'] = LocaleUtil.getAcceptLanguage();
       config.headers['User-Agent'] = getApplicationUserAgent();
-      // 正常请求日志不记录可能包含凭据的请求头和请求体
-      const requestPath = (config.url ?? '').split('?')[0];
-      const diagnosticBody = formatDiagnosticBody(requestPath, config.data);
-      Logger.info(`[HTTP] Request ${config.method?.toUpperCase()} ${requestPath}${diagnosticBody}`);
+      SafeLogger.info(`[HTTP] Request ${getSafeMethod(config.method)} ${getDiagnosticRoute(config.url ?? '')}`);
       return config;
     },
     (error: AxiosError) => {
-      Logger.error(LogSanitizer.sanitize(`[HTTP] Request Error: ${error.message}`));
+      SafeLogger.error(`[HTTP] Request Error: route=${getDiagnosticRoute(error.config?.url ?? '')}, ` +
+        `axiosCode=${getSafeAxiosCode(error.code)}`);
       return Promise.reject(error);
     }
   );
@@ -70,22 +74,33 @@ export function createHttpClient(baseURL: string, config?: AxiosRequestConfig) {
   // 响应拦截器
   instance.interceptors.response.use(
     (response: AxiosResponse) => {
-      const responsePath = (response.config.url ?? '').split('?')[0];
-      const diagnosticBody = formatDiagnosticBody(responsePath, response.data);
-      Logger.info(`[HTTP] Response ${response.status} ${responsePath}${diagnosticBody}`);
+      SafeLogger.info(`[HTTP] Response ${getSafeStatus(response.status)} ` +
+        `${getDiagnosticRoute(response.config.url ?? '')}`);
       return response;
     },
     (error: AxiosError) => {
-      const responsePath = (error.config?.url ?? '').split('?')[0];
-      const responseData = error.response?.data as Object | string | undefined;
-      const diagnosticBody = formatDiagnosticBody(responsePath, responseData);
-      const axiosCode = getSafeAxiosCode(error.code);
-      const platformCode = ErrorMessageUtil.getDiagnosticCodes(error).numericCode;
-      const transportDiagnostic = ErrorMessageUtil.getTransportDiagnostic(error);
-      const safePath = responsePath.replace(/https?:\/\/[^/]+/i, '').replace(/[\r\n]/g, '').slice(0, 256);
-      Logger.error(LogSanitizer.sanitize(`[HTTP] Response Error: status=${error.response?.status ?? 0}, ` +
-        `path: ${safePath}, axiosCode: ${axiosCode}, platformCode: ${platformCode ?? 'unknown'}, ` +
-        `transportDiagnostic: ${transportDiagnostic || 'unavailable'}${diagnosticBody}`));
+      try {
+        const responsePath = error.config?.url ?? '';
+        const status = getSafeStatus(error.response?.status);
+        const platformCode = ErrorMessageUtil.getDiagnosticCodes(error).numericCode;
+        const diagnostic = ErrorMessageUtil.getTransportDiagnostic(error);
+        const curlCode = diagnostic.match(/(?:^|; )curlCode=(-?\d{1,4})(?=;|$)/)?.[1] ?? 'unknown';
+        SafeLogger.error(`[HTTP] Response Error: status=${status}, route=${getDiagnosticRoute(responsePath)}, ` +
+          `axiosCode=${getSafeAxiosCode(error.code)}, platformCode=${platformCode ?? 'unknown'}, curlCode=${curlCode}`);
+        const category = DfxErrorClassifier.fromNetworkError(error, status);
+        DfxManager.reportNetFailure(classifyApiPath(responsePath), category, status);
+        if (status === 403) {
+          const challengeText = `${ErrorMessageUtil.getMessage(error, '')} ${diagnostic}`.toLowerCase();
+          if (challengeText.includes('captcha') || challengeText.includes('unusual traffic') ||
+            challengeText.includes('cf-chl-') || challengeText.includes('cloudflare')) {
+            const provider: string = challengeText.includes('cloudflare') || challengeText.includes('cf-chl-') ?
+              'cloudflare' : 'captcha';
+            DfxManager.report('net', 'captcha_challenge', { provider: provider });
+          }
+        }
+      } catch (_) {
+        // DFX 上报失败不得影响请求错误继续抛给业务层。
+      }
       return Promise.reject(error);
     }
   );
@@ -93,26 +108,71 @@ export function createHttpClient(baseURL: string, config?: AxiosRequestConfig) {
   return instance;
 }
 
-/** 仅记录格式受限的客户端错误码，避免错误对象中的敏感文本进入日志。 */
-function getSafeAxiosCode(code: string | number | undefined): string {
-  const value = String(code ?? '');
-  return /^[A-Za-z0-9_-]{1,40}$/.test(value) ? value : 'unknown';
+/** 将请求路径归并到固定的 api 枚举，禁止将真实 URL 上报到事件参数。 */
+function classifyApiPath(path: string): string {
+  const segments = normalizeApiPath(path).split('/').filter((segment: string) => segment.length > 0);
+  const offset = segments.length > 1 && segments[0] === 'api' ? 1 : 0;
+  const normalizedPath = '/' + segments.slice(offset).join('/');
+  if (normalizedPath === '/accounts/revision-date') {
+    return 'cipher';
+  }
+  const firstSegment = segments.length > offset ? segments[offset] : '';
+  if (firstSegment === 'accounts' || firstSegment === 'connect' || firstSegment === 'identity' ||
+    firstSegment === 'two-factor' || firstSegment === 'sso' || firstSegment === 'auth-requests') {
+    return 'auth';
+  }
+  if (firstSegment === 'config') {
+    return 'config';
+  }
+  if (firstSegment === 'sends') {
+    return 'send';
+  }
+  if (firstSegment === 'folders') {
+    return 'folder';
+  }
+  if (firstSegment === 'sync' || firstSegment === 'ciphers' || firstSegment === 'import') {
+    return 'cipher';
+  }
+  return 'other';
 }
 
-/** 认证接口使用白名单记录负载，所有内容在进入 Logger 前再次脱敏并限制长度。 */
-function formatDiagnosticBody(path: string, body: Object | string | undefined): string {
-  if (!DIAGNOSTIC_AUTH_PATHS.includes(path) || body === undefined) {
-    return '';
+/** 去掉协议、主机、查询串和末尾斜杠，统一为小写绝对路径。 */
+function normalizeApiPath(path: string): string {
+  let value = (path ?? '').trim().toLowerCase();
+  value = value.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '');
+  const queryIndex = value.search(/[?#]/);
+  if (queryIndex >= 0) {
+    value = value.substring(0, queryIndex);
   }
-  try {
-    const serialized = typeof body === 'string' ? body : JSON.stringify(body);
-    const sanitized = LogSanitizer.sanitize(serialized);
-    const limited = sanitized.length > MAX_DIAGNOSTIC_BODY_LENGTH ?
-      `${sanitized.substring(0, MAX_DIAGNOSTIC_BODY_LENGTH)}...[TRUNCATED]` : sanitized;
-    return ` payload=${limited}`;
-  } catch (_) {
-    return ' payload=[UNSERIALIZABLE]';
+  if (value.length === 0) {
+    return '/';
   }
+  if (!value.startsWith('/')) {
+    value = '/' + value;
+  }
+  while (value.length > 1 && value.endsWith('/')) {
+    value = value.substring(0, value.length - 1);
+  }
+  return value;
+}
+
+function getSafeAxiosCode(code: string | number | undefined): string {
+  const value = String(code ?? '');
+  return AXIOS_ERROR_CODES.includes(value) ? value : 'unknown';
+}
+
+function getSafeMethod(method: string | undefined): string {
+  const value = method?.toUpperCase() ?? '';
+  return HTTP_METHODS.includes(value) ? value : 'UNKNOWN';
+}
+
+function getSafeStatus(status: number | undefined): number {
+  return status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0;
+}
+
+function getDiagnosticRoute(path: string): string {
+  const normalized = normalizeApiPath(path);
+  return DIAGNOSTIC_AUTH_PATHS.includes(normalized) ? normalized : classifyApiPath(normalized);
 }
 
 // 从配置文件中读取服务器地址

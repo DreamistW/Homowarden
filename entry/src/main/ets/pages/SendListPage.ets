@@ -2,7 +2,6 @@ import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../component/PullRefresh
 import { SendSummary, SendType } from '../model/SendModels';
 import { SendListStatus, SendListViewModel } from '../viewmodel/SendListViewModel';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
-import { Logger } from '@nzy/logger';
 import { AdaptiveTextButton } from '../component/AdaptiveButton';
 import { AppDropdown } from '../component/AppDropdown';
 import { AppDropdownOption } from '../model/AppUiModels';
@@ -150,7 +149,6 @@ export struct SendListPage {
         }
       }
       if (!result) {
-        Logger.info('Send list load failed');
       }
     } finally {
       if (generation === this.loadGeneration) {

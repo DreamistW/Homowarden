@@ -8,7 +8,6 @@ import {
 } from '../utils/Constants';
 import { common } from '@kit.AbilityKit';
 import { EntryRouter } from '../../../../EntryRouter';
-import { Logger } from '@nzy/logger';
 import { window } from '@kit.ArkUI';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { BreakpointUtil } from '../utils/BreakpointUtil';
@@ -17,6 +16,7 @@ import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { CredentialStore } from '../utils/CredentialStore';
 import { CredentialStorageError, CredentialStorageFailure } from '../utils/CredentialStorageError';
 import { ConfirmDialog } from '../component/ConfirmDialog';
+import { DfxManager } from '../dfx/DfxManager';
 
 /** 统筹顶层导航、隐私遮罩与全局空闲锁定 */
 @Entry
@@ -39,6 +39,7 @@ struct Index {
     this.showPrivacyMask = data === window.WindowStageEventType.PAUSED;
   };
   private autoLockTimer: number = -1;
+  private initialLockReported: boolean = false;
   private repairDialogController: CustomDialogController = new CustomDialogController({
     builder: ConfirmDialog({
       title: $repairTitle,
@@ -71,7 +72,6 @@ struct Index {
 
   onPageShow(): void {
     this.pageVisible = true;
-    Logger.info('Index onPageShow');
     const windowStage = AppStorage.get('windowStage') as window.WindowStage | undefined;
     if (windowStage && this.observedWindowStage !== windowStage) {
       this.removeWindowStageListener();
@@ -91,7 +91,6 @@ struct Index {
 
   onPageHide(): void {
     this.pageVisible = false;
-    Logger.info('Index onPageHide');
   }
 
   /** 页面销毁或窗口切换时解绑监听，防止重复订阅旧窗口。 */
@@ -103,7 +102,6 @@ struct Index {
     try {
       stage.off('windowStageEvent', this.onWindowStageEvent);
     } catch (_) {
-      Logger.info('Index window stage listener was already unavailable');
     }
     this.observedWindowStage = undefined;
   }
@@ -126,7 +124,6 @@ struct Index {
       await CredentialStore.initialize(this.getUIContext().getHostContext() as common.UIAbilityContext);
     } catch (error) {
       this.showCredentialFailure(error as Error);
-      Logger.error('Credential database initialization failed; original credentials retained');
       return;
     } finally {
       this.credentialBusy = false;
@@ -150,6 +147,11 @@ struct Index {
     } else if (VaultViewModel.isSessionActive() && this.canRestoreUnlockedVault()) {
       this.pathInfos.pushPath({ name: EntryRouter.VaultPage });
     } else {
+      const lockReason = VaultViewModel.isSessionActive() ? 'auto_timeout' : 'launch';
+      if (!this.initialLockReported) {
+        DfxManager.report('auth', 'lock_triggered', { reason: lockReason });
+        this.initialLockReported = true;
+      }
       VaultViewModel.lockSession();
       this.pathInfos.pushPath({ name: EntryRouter.UnlockPage });
     }
@@ -179,7 +181,6 @@ struct Index {
       repaired = true;
     } catch (error) {
       this.showCredentialFailure(error as Error);
-      Logger.error('Local credential storage repair failed');
     } finally {
       this.credentialBusy = false;
     }
@@ -231,6 +232,9 @@ struct Index {
   }
 
   private lockVaultForTimeout(): void {
+    if (VaultViewModel.isSessionActive()) {
+      DfxManager.report('auth', 'lock_triggered', { reason: 'auto_timeout' });
+    }
     const paths = this.pathInfos.getPathStack();
     const activePathName = paths.length > 0 ? paths[paths.length - 1].name : '';
     if (activePathName === EntryRouter.UnlockPage || activePathName === EntryRouter.LoginPage) {

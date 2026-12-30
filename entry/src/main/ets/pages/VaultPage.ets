@@ -49,8 +49,8 @@ import { AdaptiveShell } from '../component/AdaptiveShell';
 import { BreakpointUtil } from '../utils/BreakpointUtil';
 import { DetailLeaveGuard } from '../utils/DetailLeaveGuard';
 import { CipherDetailViewModel } from '../viewmodel/CipherDetailViewModel';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { SafeLogger } from '../utils/SafeLogger';
 import { TOTPUtil } from '../utils/TOTPUtil';
 import { promptAction } from '@kit.ArkUI';
 import { FormFactorUtil } from '../utils/FormFactorUtil';
@@ -58,6 +58,7 @@ import { QuickEntryManager } from '../utils/QuickEntryManager';
 import { AutoLockUtil } from '../utils/AutoLockUtil';
 import { VaultListDataSource } from '../utils/VaultListDataSource';
 import { VaultDiagnostics } from '../utils/VaultDiagnostics';
+import { DfxManager } from '../dfx/DfxManager';
 
 const COMPACT_TAB_CONTENT_INSET = 104;
 // 两次有效导航点击在 350 毫秒内视为双击。
@@ -295,7 +296,8 @@ struct VaultContent {
     this.filterOptions = this.viewModel.filterOptions.slice();
   }
 
-  private applyCurrentFilter(dataChanged: boolean = false): void {
+  private applyCurrentFilter(dataChanged: boolean = false, action: string = ''): void {
+    const startedAt = Date.now();
     this.clearSearchFilterTimer();
     this.folderOptions = this.viewModel.buildFolderOptions(this.selectedType);
     // 外部删除当前空文件夹时保留选择入口，避免静默切到全部项目。
@@ -309,16 +311,20 @@ struct VaultContent {
             group: VaultScopeGroup.FOLDERS }];
       }
     }
-    this.filterAndPublish(dataChanged);
+    this.filterAndPublish(dataChanged, action, startedAt);
     this.refreshRecent();
   }
 
   /** 只更新主列表结果，供搜索防抖使用，避免重建目录和最近访问数据。 */
-  private filterAndPublish(dataChanged: boolean): void {
+  private filterAndPublish(dataChanged: boolean, action: string = '', startedAt: number = Date.now()): void {
     this.viewModel.filterCiphers(this.selectedType, this.searchText, this.selectedFolderId);
     const items = this.viewModel.filteredCiphers;
     this.listDataSource.replace(items, dataChanged);
     this.displayCount = items.length;
+    const elapsed = Date.now() - startedAt;
+    if (action && elapsed >= 100) {
+      DfxManager.report('vault', 'list_query_slow', { action: action, ms: elapsed });
+    }
   }
 
   /** 搜索输入立即回写绑定值，短暂合并过滤；清空则同步清除旧结果。 */
@@ -326,7 +332,7 @@ struct VaultContent {
     this.searchText = value;
     this.clearSearchFilterTimer();
     if (value.trim().length === 0) {
-      this.filterAndPublish(false);
+      this.filterAndPublish(false, 'search');
       this.scrollListToTop();
       return;
     }
@@ -340,7 +346,7 @@ struct VaultContent {
         session !== VaultViewModel.getSessionRevision()) {
         return;
       }
-      this.filterAndPublish(false);
+      this.filterAndPublish(false, 'search');
       this.scrollListToTop();
     }, 80);
     this.searchFilterTimer = timer;
@@ -646,7 +652,7 @@ struct VaultContent {
                   onChange: (value: number) => {
                     this.getUIContext().animateTo(SEARCH_MOTION, () => {
                       this.selectedType = value;
-                      this.applyCurrentFilter();
+                      this.applyCurrentFilter(false, 'type_filter');
                       this.scrollListToTop();
                     });
                   }
@@ -673,7 +679,7 @@ struct VaultContent {
                   this.getUIContext().animateTo(SEARCH_MOTION, () => {
                     this.selectedFolderId = folderId;
                     this.onFolderSelected(folderId);
-                    this.applyCurrentFilter();
+                    this.applyCurrentFilter(false, 'folder_filter');
                     this.scrollListToTop();
                   });
                 }
@@ -877,8 +883,6 @@ struct VaultContent {
       const detail = JSON.parse(JSON.stringify(cipher)) as Cipher;
       return await detailViewModel.getCipherDetail(detail, false, false);
     } catch (error) {
-      const err = error as Error;
-      Logger.error(`Failed to load cipher for quick action: ${err.message}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_load_failed'));
       return null;
     } finally {
@@ -966,8 +970,7 @@ struct VaultContent {
       await pasteboard.getSystemPasteboard().setData(pasteData);
       AppToast.show(this.getUIContext(), $r('app.string.totp_copied'));
     } catch (error) {
-      const err = error as BusinessError;
-      Logger.error(`Failed to copy cipher quick action value: ${err.message}`);
+      SafeLogger.error('Failed to copy cipher quick action value');
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.totp_copy_failed'));
     }
   }
@@ -1012,8 +1015,7 @@ struct VaultContent {
       const want: Want = { uri: uri };
       await context.startAbility(want);
     } catch (error) {
-      const err = error as Error;
-      Logger.error(`Failed to open cipher URL: ${err.message}`);
+      SafeLogger.error('Failed to open cipher URL');
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_open_website'));
     }
   }
@@ -1204,6 +1206,7 @@ export struct VaultPage {
   aboutToAppear(): void {
     this.isMounted = true;
     this.activeSplitView = this.isSplitView;
+    DfxManager.setCurrentPage(this.pageForTab(this.selectedMainTab));
   }
 
   aboutToDisappear(): void {
@@ -1256,6 +1259,7 @@ export struct VaultPage {
     if (this.selectedMainTab !== tab) {
       this.resetMainNavigationTap();
     }
+    DfxManager.setCurrentPage(this.pageForTab(tab));
     if (this.activeSplitView) {
       this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
         this.selectedMainTab = tab;
@@ -1431,6 +1435,25 @@ export struct VaultPage {
 
   private getTabByIndex(index: number): MainTab {
     return mainNavigationItems()[index]?.tab ?? MainTab.VAULT;
+  }
+
+  private pageForTab(tab: MainTab): string {
+    if (tab === MainTab.TOTP) {
+      return 'totp';
+    }
+    if (tab === MainTab.GENERATOR) {
+      return 'generator';
+    }
+    if (tab === MainTab.SEND) {
+      return 'send';
+    }
+    if (tab === MainTab.SHARE) {
+      return 'share';
+    }
+    if (tab === MainTab.SETTINGS) {
+      return 'settings';
+    }
+    return 'vault';
   }
 
   /** 单栏和分栏在密码库就绪后始终提供最近访问入口。 */
@@ -1774,6 +1797,7 @@ export struct VaultPage {
   }
 
   private lockVault(): void {
+    DfxManager.report('auth', 'lock_triggered', { reason: 'manual' });
     VaultViewModel.lockSession();
     this.pathInfos.replacePath({ name: EntryRouter.UnlockPage }, false);
   }
@@ -2110,6 +2134,7 @@ export struct VaultPage {
           this.resetMainNavigationTap();
         }
         this.selectedMainTab = tab;
+        DfxManager.setCurrentPage(this.pageForTab(tab));
       })
       .width('100%')
       .height('100%')
@@ -2146,6 +2171,7 @@ export struct VaultPage {
     .onActive(() => {
       this.isVaultDestinationActive = true;
       // NavDestination 返回前台时通知密码库内容消费本地增删改
+      DfxManager.setCurrentPage(this.pageForTab(this.selectedMainTab));
       this.vaultActivationRevision++;
       this.checkDeviceLoginRequestsOnceForSession();
       this.applyPendingSplitViewChange();

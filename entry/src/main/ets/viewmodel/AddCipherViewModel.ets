@@ -4,8 +4,9 @@ import { CryptoUtil } from '../utils/CryptoUtil';
 import { createCipher } from '../network/CipherApi';
 import { DeviceUtil } from '../utils/DeviceUtil';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
-import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { CipherDisplayMapping } from '../domain/CipherDisplayMapping';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 
 /** 负责新建 Cipher 的表单状态、字段加密及本地持久化 */
 export class AddCipherViewModel {
@@ -360,22 +361,47 @@ export class AddCipherViewModel {
     this.submitError = null;
     if (!this.canSave()) {
       this.errorMessage = 'cipher_name_required';
+      this.reportCreateResult('validation', DfxErrorCategory.VALIDATION_ERROR);
       return null;
     }
+    let stage = 'validation';
     try {
       this.submitting = true;
       const payload = await this.buildEncryptedCipher();
-      const createdCipher = this.buildCreatedEncryptedCipher(payload, await createCipher(payload));
+      stage = 'remote';
+      const response = await createCipher(payload);
+      stage = 'local';
+      const createdCipher = this.buildCreatedEncryptedCipher(payload, response);
       await DatabaseUtil.getInstance().saveCipherToDatabase(createdCipher);
-      return this.buildCreatedPlainCipher(createdCipher);
+      const result = this.buildCreatedPlainCipher(createdCipher);
+      this.reportCreateResult('complete', DfxErrorCategory.NONE);
+      return result;
     } catch (err) {
-      const diagnosticMessage = ErrorMessageUtil.getMessage(err as Object);
-      console.error(`Create cipher failed: ${diagnosticMessage}`);
+      this.reportCreateFailure(stage, err as Object);
       this.submitError = err as Object;
       this.errorMessage = 'error_save_failed';
       return null;
     } finally {
       this.submitting = false;
     }
+  }
+
+  private reportCreateFailure(stage: string, error: Object): void {
+    let category = DfxErrorCategory.OTHER;
+    try {
+      category = stage === 'local' ? DfxErrorCategory.STORAGE_ERROR : DfxErrorClassifier.fromVaultError(error);
+    } catch (_) {
+      // 无法读取错误分类时仍记录操作和失败阶段。
+    }
+    this.reportCreateResult(stage, category);
+  }
+
+  private reportCreateResult(stage: string, category: DfxErrorCategory): void {
+    DfxManager.report('vault', 'cipher_mutation_result', {
+      action: 'create',
+      stage: stage,
+      result: category === DfxErrorCategory.NONE ? 'ok' : 'fail',
+      err: category
+    });
   }
 }

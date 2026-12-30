@@ -18,7 +18,7 @@ import {
   TWO_FACTOR_TOKEN_KEY,
   USER_KEY
 } from '../utils/Constants';
-import { Logger } from '@nzy/logger';
+import { SafeLogger } from '../utils/SafeLogger';
 import { CryptoUtil } from '../utils/CryptoUtil';
 import { DeviceUtil } from '../utils/DeviceUtil';
 import { DataPreferences } from '@abner/datastore';
@@ -29,8 +29,6 @@ import { AccessTokenRequest, AccessTokenResponse, TwoFactorProvider, TwoFactorPr
 import { KdfParameters, PreloginRequest, PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { ResendNewDeviceOtpRequest, SendEmailLoginRequest } from '../model/SendEmailLogin';
-import { common } from '@kit.AbilityKit';
-import { getServerEndpoints } from '../network/ServerEndpointResolver';
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { AppText, AppTextKey } from '../localization/AppText';
 import { LoginErrorResponseData, LoginRequestError, LoginOperationError } from '../model/LoginError';
@@ -121,7 +119,7 @@ export class LoginViewModel {
         const deviceInfo = await DeviceUtil.getDeviceInfo();
         this.deviceIdentifier = deviceInfo.deviceIdentifier;
         this.deviceInfoInitialized = true;
-        Logger.info(`Device info initialized: type=${this.deviceType}`);
+
       } catch (error) {
         this.lastError = error as Object;
         this.logLocalFailure('Failed to initialize device info', error as Object);
@@ -166,9 +164,6 @@ export class LoginViewModel {
       this.kdfParallelism = params.kdfParallelism;
       this.kdfSalt = params.salt as string;
 
-      Logger.info(`Prelogin successful: KDF type=${this.kdfType}, iterations=${this.kdfIterations}, memory=${this.kdfMemory}, parallelism=${this.kdfParallelism}`);
-      Logger.info(`Prelogin protocol: parameters=${response.kdfSettings ? 'kdfSettings' : 'legacy'}, ` +
-        `saltSource=${response.salt === undefined || response.salt === null ? 'email' : 'server'}`);
       return true;
     } catch (error) {
       this.lastError = error as Object;
@@ -187,7 +182,6 @@ export class LoginViewModel {
     try {
       this.masterKey = await CryptoUtil.deriveMasterKey(this.password, this.getAuthenticationKdf());
 
-      Logger.info('Master key derived successfully');
       return true;
     } catch (error) {
       this.lastError = error as Object;
@@ -214,7 +208,7 @@ export class LoginViewModel {
       // 将Base64主密钥解码为Uint8Array
       const masterKeyBytes = new util.Base64Helper().decodeSync(this.masterKey);
       this.loginPassword = await CryptoUtil.deriveKeyPBKDF2SingleIteration(masterKeyBytes, this.password);
-      Logger.info('Hash master key successfully');
+
       return true;
     } catch (error) {
       this.lastError = error as Object;
@@ -253,7 +247,7 @@ export class LoginViewModel {
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.tokenHttpStatus = 200;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
-      Logger.info('Login successful, tokens received');
+
       return true;
     } catch (error) {
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
@@ -301,7 +295,7 @@ export class LoginViewModel {
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.tokenHttpStatus = 200;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
-      Logger.info('Login successful, tokens received');
+
       return true;
     } catch (error) {
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
@@ -336,7 +330,8 @@ export class LoginViewModel {
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
       this.tokenHttpStatus = 200;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
-      Logger.info('Login successful, tokens received');
+
+      this.reportNewDeviceOtp('verified', 'none');
       return true;
     } catch (error) {
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
@@ -344,6 +339,7 @@ export class LoginViewModel {
       const loginError = error as LoginRequestError;
       this.logAuthenticationFailure('new-device token request', error as Object);
       this.handleContinuationFailure(loginError);
+      this.reportNewDeviceOtp('failed', String(this.errorCategoryForLoginError(this.lastError)));
       return false;
     }
   }
@@ -467,9 +463,12 @@ export class LoginViewModel {
     this.twoFactorToken = '';
     this.needTwoFactor = false;
     this.needNewDevice = false;
+    this.loginStage = 'prelogin';
+    this.tokenHttpStatus = 0;
 
     // 验证输入
     if (!this.validateInput()) {
+      this.reportLoginResult('fail', DfxErrorCategory.VALIDATION_ERROR, this.loginStage);
       return false;
     }
 
@@ -481,38 +480,57 @@ export class LoginViewModel {
       // 执行预登录
       const preloginSuccess = await this.performPrelogin();
       if (!preloginSuccess) {
+        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
         return false;
       }
 
       // 派生主密钥
       const masterKeySuccess = await this.deriveMasterKey();
       if (!masterKeySuccess) {
+        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
         return false;
       }
 
       // 主密钥哈希
       if (!await this.hashMasterKey()) {
+        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
         return false;
       }
 
       // 执行登录
+      this.loginStage = this.needTwoFactor || this.needNewDevice ? '2fa' : 'token';
       let loginSuccess: boolean = false;
       if (this.needTwoFactor) {
         loginSuccess = await this.performLoginWith2FA();
+        this.reportTwoFactorResult(loginSuccess, loginSuccess ? DfxErrorCategory.NONE :
+          this.errorCategoryForLoginError(this.lastError));
       } else if (this.needNewDevice) {
         loginSuccess = await this.performLoginWithNewDevice();
       } else {
         loginSuccess = await this.performLogin();
       }
-      if (loginSuccess) {
-        // 登录成功，保存登录信息
-        return await this.saveLoginInfo();
+      if (!loginSuccess) {
+        // 首次进入 2FA/新设备验证属于流程中间态，等待 continueLogin 收口。
+        const isChallenge = (this.needTwoFactor || this.needNewDevice) && this.errorMessage === undefined;
+        if (!isChallenge) {
+          this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
+        }
+        return false;
       }
-      return false;
+      this.loginStage = 'postlogin';
+      // 登录成功，保存登录信息
+      const saved = await this.saveLoginInfo();
+      if (saved) {
+        this.reportLoginResult('ok', DfxErrorCategory.NONE, this.loginStage);
+      } else {
+        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
+      }
+      return saved;
     } catch (error) {
       this.lastError = error as Object;
       this.logAuthenticationFailure('login process', error as Object);
       this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
+      this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
       return false;
     }
   }
@@ -729,22 +747,20 @@ export class LoginViewModel {
         if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
           return false;
         }
+        this.reportTwoFactorResult(loginSuccess,
+          loginSuccess ? DfxErrorCategory.NONE : this.errorCategoryForLoginError(this.lastError));
       } else if (this.needNewDevice) {
         loginSuccess = await this.performLoginWithNewDevice();
       } else {
         this.errorMessage = new AppText(AppTextKey.VERIFICATION_REQUIRED);
-        if (deviceLoginAttempt) {
-          this.reportLoginResult('fail', DfxErrorCategory.VALIDATION_ERROR, this.loginStage);
-        }
+        this.reportLoginResult('fail', DfxErrorCategory.VALIDATION_ERROR, this.loginStage);
         return false;
       }
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
         return false;
       }
       if (!loginSuccess) {
-        if (deviceLoginAttempt) {
-          this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
-        }
+        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
         return false;
       }
       this.loginStage = deviceLoginAttempt ? 'device_key_validation' : 'postlogin';
@@ -752,12 +768,10 @@ export class LoginViewModel {
         return false;
       }
       const saved = await this.saveLoginInfo();
-      if (deviceLoginAttempt) {
-        if (saved) {
-          this.reportLoginResult('ok', DfxErrorCategory.NONE, this.loginStage);
-        } else {
-          this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
-        }
+      if (saved) {
+        this.reportLoginResult('ok', DfxErrorCategory.NONE, this.loginStage);
+      } else {
+        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
       }
       return saved;
     } catch (error) {
@@ -767,9 +781,7 @@ export class LoginViewModel {
       this.lastError = error as Object;
       this.logAuthenticationFailure('login continuation', error as Object);
       this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
-      if (deviceLoginAttempt) {
-        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
-      }
+      this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
       return false;
     }
   }
@@ -798,6 +810,19 @@ export class LoginViewModel {
       });
     } catch (_) {
       // DFX 上报失败不得影响登录流程。
+    }
+  }
+
+  /** 汇总真实两步验证令牌请求，不把首次 challenge 中间态当作失败。 */
+  private reportTwoFactorResult(result: boolean, err: DfxErrorCategory): void {
+    try {
+      DfxManager.report('auth', 'twofa_result', {
+        result: result ? 'ok' : 'fail',
+        provider: this.twoFactorProvider === TwoFactorProvider.EMAIL ? 'email_otp' : 'password',
+        err: String(err)
+      });
+    } catch (_) {
+      // 埋点失败不得影响两步验证流程。
     }
   }
 
@@ -900,9 +925,8 @@ export class LoginViewModel {
         this.deviceLoginCommitting = false;
       }
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
-      Logger.info(`Login credentials saved: decryptionSource=${material.source}, ` +
-        `KDF type=${material.params.kdf}, userKeyVerified=true`);
       this.clearDeviceLoginSecrets();
+
       return true;
     } catch (error) {
       this.lastError = error as Object;
@@ -988,9 +1012,9 @@ export class LoginViewModel {
       if (safeMessage.length > 240) {
         safeMessage = safeMessage.substring(0, 240);
       }
-      Logger.error(safeMessage);
+      SafeLogger.error(safeMessage);
     } catch (_) {
-      Logger.error('[Login] diagnostic unavailable');
+      SafeLogger.error('[Login] diagnostic unavailable');
     }
   }
 
@@ -1050,6 +1074,8 @@ export class LoginViewModel {
     newViewModel.deviceIdentifier = this.deviceIdentifier;
     newViewModel.deviceName = this.deviceName;
     newViewModel.deviceInfoInitialized = this.deviceInfoInitialized;
+    newViewModel.loginStage = this.loginStage;
+    newViewModel.tokenHttpStatus = this.tokenHttpStatus;
     newViewModel.needTwoFactor = this.needTwoFactor;
     newViewModel.needNewDevice = this.needNewDevice;
     newViewModel.needSaveEmail = this.needSaveEmail;
@@ -1096,6 +1122,8 @@ export class LoginViewModel {
     this.twoFactorProviderData = null;
     this.twoFactorProvidersData = null;
     this.ssoEmail2FaSessionToken = '';
+    this.loginStage = 'prelogin';
+    this.tokenHttpStatus = 0;
   }
 
   // 清理敏感数据
@@ -1106,7 +1134,6 @@ export class LoginViewModel {
     this.loginPassword = '';
     this.clearDeviceLoginSecrets();
 
-    Logger.info('Sensitive data cleared from LoginViewModel');
   }
 
   // 保存服务器配置
@@ -1115,10 +1142,21 @@ export class LoginViewModel {
       const serverType = this.getValidServerType();
       DataPreferences.getInstance().putSync(SERVER_TYPE_KEY, serverType);
       DataPreferences.getInstance().putSync(SERVER_ADDRESS_KEY, this.getNormalizedServerAddress());
+      DfxManager.setServerType(this.dfxServerTypeLabel(serverType));
     } catch (error) {
       this.lastError = error as Object;
       this.logLocalFailure('Failed to save server config', error as Object);
     }
+  }
+
+  private dfxServerTypeLabel(serverType: ServerType): string {
+    if (serverType === ServerType.EU) {
+      return 'eu';
+    }
+    if (serverType === ServerType.SELF_HOSTED) {
+      return 'selfhost';
+    }
+    return 'us';
   }
 
   private getValidServerType(): ServerType {

@@ -7,7 +7,6 @@ import {
   Cipher, CipherCopyField, CipherDisplayNameKind, CipherDisplaySubtitleKind, CipherIdentity, VaultSyncResponse
 } from '../model/CipherModels';
 import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
-import { Logger } from '@nzy/logger';
 import {
   CipherItemType,
   DBTableName,
@@ -42,6 +41,8 @@ import { VaultChangeNotifier } from '../utils/VaultChangeNotifier';
 import { VaultSyncKeyGuard } from '../utils/VaultSyncKeyGuard';
 import { VaultBaseline, VaultListCache, VaultListCacheContext, VaultListStats } from '../utils/VaultListCache';
 import { NativeDecryptBatchResult, NativeVaultDecrypt } from '../utils/NativeVaultDecrypt';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 
 /** 每个调用方独立携带加载计划，避免共享请求让另一窗口跳过自己的列表加载。 */
@@ -270,7 +271,7 @@ export class VaultViewModel {
         Date.now() - startedAt, this.allCiphers.length);
       return true;
     } catch (error) {
-      Logger.info('Vault list cache unavailable; loading from database');
+
       this.logCacheMiss(operationId, startedAt, failureReason);
       return false;
     }
@@ -301,7 +302,7 @@ export class VaultViewModel {
 
       return await this.finishSync(run, source, operationId, shouldApplyResult);
     } catch (error) {
-      Logger.error('Failed to load ciphers. code=LOAD_FAILED');
+
       this.lastError = error as Object;
       this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
       this.errorDetail = ErrorMessageUtil.getUserMessage(error, '');
@@ -399,7 +400,7 @@ export class VaultViewModel {
       try {
         await writePromise;
       } catch (error) {
-        Logger.info(`Active vault database write stopped before logout: ${error}`);
+
       }
     }
   }
@@ -573,7 +574,7 @@ export class VaultViewModel {
         try {
           index = await snapshot.buildIndex((text: string) => CryptoUtil.doSha256(text));
         } catch (_) {
-          Logger.info('Vault index unavailable, using complete snapshot');
+
         }
       }
       if (index && previous && previous === this.baseline && this.symmetricKey === symmetricKey &&
@@ -680,7 +681,7 @@ export class VaultViewModel {
           VaultDiagnostics.recordFirstErrorObject(counts, phase);
         }
       }
-      Logger.error('Failed to sync ciphers. code=' + VaultDiagnostics.syncFailureCode(error as Object));
+
       VaultViewModel.activeSyncError = error as Object;
       this.recordSyncError(error as Object);
       return false;
@@ -735,6 +736,30 @@ export class VaultViewModel {
       if (writeStarted) {
         VaultDiagnostics.logStage(operationId, source, 'database_write', finishedAt - writeStarted,
           responseCount ?? -1);
+      }
+      try {
+        const syncOk = result === 'success';
+        let category = DfxErrorCategory.NONE;
+        if (!syncOk) {
+          if (failure) {
+            category = DfxErrorClassifier.fromVaultError(failure);
+          } else if (result === 'stale') {
+            category = DfxErrorCategory.AUTH_EXPIRED;
+          } else {
+            category = DfxErrorCategory.OTHER;
+          }
+        }
+        const reportMode = syncMode === 'delta' ? 'delta' :
+          ((syncMode === 'unchanged' || syncMode === 'restored_unchanged') ? 'check' : 'full');
+        DfxManager.report('vault', 'sync_result', {
+          result: syncOk ? 'ok' : 'fail',
+          mode: reportMode,
+          err: String(category),
+          ms: Math.max(0, finishedAt - startedAt),
+          items: responseCount ?? 0
+        });
+      } catch (_) {
+        // DFX 上报失败不得影响同步收口。
       }
     }
   }
@@ -835,7 +860,7 @@ export class VaultViewModel {
       try {
         await DatabaseUtil.getInstance().rollBackTransaction();
       } catch (rollbackError) {
-        Logger.error('Failed to roll back cipher sync transaction: ' + rollbackError);
+
       }
       if (error instanceof Error && (error.message === 'vault_sync_empty_confirmation_required' ||
         error.message === 'vault_sync_session_stale')) {
@@ -885,13 +910,26 @@ export class VaultViewModel {
           // 并发校验在首个错误后中止，只统计触发拒绝的条目。
           if (counts.failedCount === 0) {
             VaultDiagnostics.recordCipherFailure(counts, cipher, decryptPhase, error as Object);
+            this.reportDecryptionFailure('batch', DfxErrorCategory.SNAPSHOT_UNREADABLE);
           }
           throw new Error('vault_sync_snapshot_unreadable');
         }
       }));
     }
     if (counts.folderFailureCount > 0 && counts.personalCount === 0 && counts.folderSuccessCount === 0) {
+      this.reportDecryptionFailure('batch', DfxErrorCategory.SNAPSHOT_UNREADABLE);
       throw new Error('vault_sync_snapshot_unreadable');
+    }
+  }
+
+  private reportDecryptionFailure(scope: string, err: DfxErrorCategory): void {
+    try {
+      DfxManager.report('vault', 'decryption_failed', {
+        scope: scope,
+        err: String(err)
+      });
+    } catch (_) {
+      // DFX 上报失败不得影响解密流程。
     }
   }
 
@@ -985,6 +1023,7 @@ export class VaultViewModel {
         run.failure = new Error('vault_cache_partial_unverified');
         this.lastError = run.failure;
         this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
+        this.reportDecryptionFailure('cache', DfxErrorCategory.CACHE_PARTIAL_UNVERIFIED);
         return false;
       }
       if (run.counts.personalFailureCount > 0) {
@@ -993,6 +1032,8 @@ export class VaultViewModel {
         run.failure = new Error(run.result === 'failed' ? 'vault_decryption_failed' : 'vault_decryption_partial');
         this.lastError = run.failure;
         this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
+        this.reportDecryptionFailure('batch', run.result === 'failed' ?
+          DfxErrorCategory.DECRYPTION_FAILED : DfxErrorCategory.DECRYPTION_PARTIAL);
         return false;
       }
       run.result = 'success';
@@ -1152,7 +1193,7 @@ export class VaultViewModel {
           }
         }
       } catch (_) {
-        Logger.info('Vault checkpoint unavailable, requesting complete snapshot');
+
       }
     }
     if (!isCurrent() || generation !== VaultViewModel.syncGeneration ||
@@ -1162,7 +1203,7 @@ export class VaultViewModel {
     }
     this.applyLoadedVault(visible, folders, symmetricKey, organizationOptions, run.lastSuccessfulSyncAt);
     this.baseline = restored;
-    Logger.info('Loaded ' + ciphers.length + ' ciphers from database');
+
     // 由 finishSync 在时间和基线都更新后发布，导出等非列表读取不参与缓存。
     if (sync && this.shouldCacheList(run.source) && run.counts.failedCount === 0 && run.counts.folderFailureCount === 0) {
       sync.cacheContext = { owner: session.owner, sessionRevision: run.sessionRevision, generation,
@@ -1221,7 +1262,7 @@ export class VaultViewModel {
 
   /** 处理需要重新登录的情况。 */
   private handleReLoginRequired(): void {
-    Logger.info('User needs to re-login');
+
     if (this.onReLoginRequired) {
       this.onReLoginRequired();
     }
@@ -1244,19 +1285,18 @@ export class VaultViewModel {
       const didApplySync = await this.syncCiphersFromServer(shouldApplyResult, source, syncOperationId, false, run);
       if (!didApplySync) {
         if (shouldApplyResult && !shouldApplyResult()) {
-          Logger.info('Background sync response was stale and ignored');
+
           return false;
         }
         return false;
       }
       if (shouldApplyResult && !shouldApplyResult()) {
-        Logger.info('Skip stale vault reload after sync');
+
         return false;
       }
       return await this.finishSync(run, source, syncOperationId, shouldApplyResult);
     } catch (error) {
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Background sync failed: ${errorMessage}`);
+
       this.lastError = error as Object;
       this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
       this.errorIsRequestFailure = ErrorMessageUtil.isRequestFailure(error);
@@ -1371,16 +1411,16 @@ export class VaultViewModel {
       try {
         unwrapResult = await NativeVaultDecrypt.unwrapCipherKeys(unwrapBaseKeys, unwrapWrappedKeys);
       } catch (error) {
-        Logger.info('Native vault key unwrap unavailable; falling back to JS decrypt');
+
         return null;
       }
       if (unwrapResult.values.length !== unwrapBaseKeys.length ||
         unwrapResult.errors.length !== unwrapBaseKeys.length) {
-        Logger.info('Native vault key unwrap returned invalid result; falling back to JS decrypt');
+
         return null;
       }
       if (unwrapResult.errors.includes('native_error')) {
-        Logger.info('Native vault key unwrap failed at runtime; falling back to JS decrypt');
+
         return null;
       }
       for (let u = 0; u < unwrapBaseKeys.length; u++) {
@@ -1472,16 +1512,16 @@ export class VaultViewModel {
       try {
         fieldResult = await NativeVaultDecrypt.decryptFields(jobKeys, jobCiphertexts);
       } catch (error) {
-        Logger.info('Native vault field decrypt unavailable; falling back to JS decrypt');
+
         return null;
       }
       if (fieldResult.values.length !== jobCiphertexts.length ||
         fieldResult.errors.length !== jobCiphertexts.length) {
-        Logger.info('Native vault field decrypt returned invalid result; falling back to JS decrypt');
+
         return null;
       }
       if (fieldResult.errors.includes('native_error')) {
-        Logger.info('Native vault field decrypt failed at runtime; falling back to JS decrypt');
+
         return null;
       }
       for (let j = 0; j < jobOwners.length; j++) {
@@ -1911,9 +1951,9 @@ export class VaultViewModel {
         }
       }
 
-      Logger.info(`Cipher stats: ${JSON.stringify(stats)}`);
+
     } catch (error) {
-      Logger.error(`Failed to get cipher stats: ${error}`);
+
       this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
       throw new Error(ErrorMessageUtil.getUserMessage(error, 'Failed to get cipher stats'));
     }
@@ -2184,7 +2224,7 @@ export class VaultViewModel {
       }
     } catch (error) {
       this.verificationError = error as Object;
-      Logger.error(`Master password verification failed: ${error}`);
+
       this.errorMessage = new AppText((error as Error).message === 'argon2_resources_unavailable' ?
         AppTextKey.KDF_RESOURCES_UNAVAILABLE : AppTextKey.VERIFICATION_FAILED);
       return false;

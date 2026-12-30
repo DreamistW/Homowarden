@@ -1,4 +1,5 @@
-import { Logger } from '@nzy/logger';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { Cipher, CipherLogin } from '../model/CipherModels';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
@@ -70,6 +71,7 @@ export class TotpListViewModel {
       await VaultOrganizationRepository.unlock((await DatabaseUtil.getInstance().queryAllData(DBTableName.ORGANIZATIONS))
         .filter(row => organizationIds.has(row.id as string)), this.symmetricKey, session.values[PRIVATE_KEY] ?? '') :
       new Map<string, string>();
+    let failed = 0;
     await Promise.all(ciphersWithTotp.map(async (cipher) => {
       const row = loginRowByCipherId.get(cipher.id);
       if (!row) {
@@ -91,8 +93,8 @@ export class TotpListViewModel {
         cipher.login = {
           username: username, totp: totp, password: null, passwordRevisionDate: null, uris: []
         };
-      } catch (err) {
-        Logger.error(`Failed to load login for cipher: ${err}`);
+      } catch (_) {
+        failed++;
         cipher.login = emptyLogin;
       }
     }));
@@ -101,6 +103,12 @@ export class TotpListViewModel {
       session.owner !== CredentialStore.sessionSync().owner) { return false; }
     this.totpCiphers = loginCiphers.filter(cipher => !!cipher.login?.totp);
     this.filterCiphers('');
+    if (failed > 0) {
+      DfxManager.report('usage', 'totp_failed', {
+        action: 'load', stage: 'decrypt', err: failed === ciphersWithTotp.length ?
+          DfxErrorCategory.DECRYPTION_FAILED : DfxErrorCategory.DECRYPTION_PARTIAL
+      });
+    }
     return true;
   }
 
@@ -158,7 +166,10 @@ export class TotpListViewModel {
       }
     } catch (error) {
       this.verificationError = error as Object;
-      Logger.error(`Master password verification failed: ${error}`);
+      DfxManager.report('usage', 'totp_failed', {
+        action: 'view', stage: 'authorize', err: DfxErrorCategory.OTHER,
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
       this.errorMessage = new AppText((error as Error).message === 'argon2_resources_unavailable' ?
         AppTextKey.KDF_RESOURCES_UNAVAILABLE : AppTextKey.VERIFICATION_FAILED);
       return false;

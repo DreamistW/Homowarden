@@ -1,5 +1,6 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { Logger } from '@nzy/logger';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 
 /**
  * otpauth URL 解析结果
@@ -34,28 +35,29 @@ export class TOTPUtil {
       // 检查是否是otpauth URL，如果是则提取密钥
       let actualSecret = secret;
       if (secret.startsWith('otpauth://totp/')) {
-        Logger.info('Detected otpauth URL, extracting secret');
         const parsed = TOTPUtil.parseOtpAuthUrl(secret);
         actualSecret = parsed.secret;
       }
 
       if (!actualSecret || actualSecret.trim() === '') {
-        Logger.error('No valid secret found');
+        DfxManager.report('usage', 'totp_failed', {
+          action: 'generate', stage: 'parse', err: DfxErrorCategory.VALIDATION_ERROR
+        });
         return '------';
       }
 
       // 1. Base32解码密钥
       const keyBytes = TOTPUtil.base32Decode(actualSecret);
       if (keyBytes.length === 0) {
-        Logger.error('Failed to decode Base32 secret');
+        DfxManager.report('usage', 'totp_failed', {
+          action: 'generate', stage: 'decode', err: DfxErrorCategory.VALIDATION_ERROR
+        });
         return '------';
       }
 
-      Logger.info(`TOTP key length: ${keyBytes.length} bytes`);
 
       // 2. 计算时间计数器
       const timeCounter = Math.floor(Date.now() / 1000 / TOTPUtil.TIME_STEP);
-      Logger.info(`TOTP time counter: ${timeCounter}`);
 
       // 3. 将时间计数器转换为8字节数组（大端序）
       const timeBytes = TOTPUtil.uint64ToBytes(timeCounter);
@@ -75,7 +77,6 @@ export class TOTPUtil {
 
       // 计算HMAC
       const hmacResult = await mac.doFinal();
-      Logger.info(`HMAC result length: ${hmacResult.data.length}`);
 
       // 5. 动态截断
       const hmacData = hmacResult.data;
@@ -92,7 +93,10 @@ export class TOTPUtil {
       const result = code.toString().padStart(TOTPUtil.CODE_DIGITS, '0');
       return result;
     } catch (error) {
-      Logger.error(`TOTP generation failed: ${JSON.stringify(error)}`);
+      DfxManager.report('usage', 'totp_failed', {
+        action: 'generate', stage: 'generate', err: DfxErrorCategory.OTHER,
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
       return '------';
     }
   }
@@ -104,7 +108,6 @@ export class TOTPUtil {
    */
   private static async genSymKeyByData(symKeyData: Uint8Array): Promise<cryptoFramework.SymKey> {
     try {
-      Logger.info(`genSymKeyByData: input length = ${symKeyData.length} bytes`);
 
       // AES256要求密钥长度为32字节
       // 如果密钥长度不是32字节，需要填充或截断
@@ -115,21 +118,17 @@ export class TOTPUtil {
         const padded = new Uint8Array(32);
         padded.set(keyData, 0);
         keyData = padded;
-        Logger.info(`Key padded from ${symKeyData.length} to 32 bytes`);
       } else if (keyData.length > 32) {
         // 截断到32字节
         keyData = keyData.slice(0, 32);
-        Logger.info(`Key truncated from ${symKeyData.length} to 32 bytes`);
       }
 
-      Logger.info(`genSymKeyByData: final length = ${keyData.length} bytes`);
 
       const symKeyBlob: cryptoFramework.DataBlob = { data: keyData };
       const aesGenerator = cryptoFramework.createSymKeyGenerator('AES256');
       const symKey = await aesGenerator.convertKey(symKeyBlob);
       return symKey;
     } catch (error) {
-      Logger.error(`Failed to generate symmetric key: ${JSON.stringify(error)}`);
       throw new Error(error);
     }
   }
@@ -158,7 +157,6 @@ export class TOTPUtil {
       for (const char of cleanEncoded) {
         const val = TOTPUtil.BASE32_ALPHABET.indexOf(char);
         if (val === -1) {
-          Logger.warn('Invalid character found in Base32 input');
           continue;
         }
         // 将每个字符转换为5位二进制
@@ -184,7 +182,6 @@ export class TOTPUtil {
 
       return bytes;
     } catch (error) {
-      Logger.error(`Base32 decode failed: ${JSON.stringify(error)}`);
       return new Uint8Array(0);
     }
   }
@@ -211,7 +208,6 @@ export class TOTPUtil {
   static parseOtpAuthUrl(url: string): OtpAuthResult {
     try {
       if (!url || !url.startsWith('otpauth://totp/')) {
-        Logger.warn('Invalid otpauth URL format');
         return { secret: '' };
       }
 
@@ -248,7 +244,6 @@ export class TOTPUtil {
       }
       return result;
     } catch (error) {
-      Logger.error(`Failed to parse otpauth URL: ${JSON.stringify(error)}`);
       return { secret: '' };
     }
   }
@@ -273,7 +268,6 @@ export class TOTPUtil {
       }
       return '';
     } catch (error) {
-      Logger.error(`Failed to extract query param: ${JSON.stringify(error)}`);
       return '';
     }
   }

@@ -2,8 +2,9 @@ import { taskpool, util } from '@kit.ArkTS';
 import { deriveArgon2 } from './Argon2Task';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
 import { KdfParameters } from '../model/Prelogin';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 
 /**
  * 加密工具类
@@ -133,17 +134,30 @@ export class CryptoUtil {
       // 进程内串行派生，避免多个大内存 KDF 同时运行；绝不降低服务端参数。
       const previous = CryptoUtil.argonQueue;
       const computation = previous.then(async (): Promise<string> => {
+        const startedAt: number = Date.now();
         const task = new taskpool.Task(deriveArgon2, passwordBuffer, taskSalt,
           iterations, memory, parallelism, keyLen);
         // 默认会转移 ArrayBuffer；显式复制才能在两端分别清零。
         task.setTransferList([]);
-        return await taskpool.execute(task) as string;
+        const result: string = await taskpool.execute(task) as string;
+        DfxManager.report('crypto', 'kdf_duration', {
+          ms: Math.max(0, Date.now() - startedAt),
+          iters: iterations
+        });
+        return result;
       });
       CryptoUtil.argonQueue = computation.then(() => {}, () => {});
       return await computation;
     } catch (error) {
       // TaskPool 序列化异常时会添加 Error 前缀，在边界恢复稳定的业务错误码。
-      if ((error as Error).message?.includes('argon2_resources_unavailable')) {
+      const message: string = (error as Error).message ?? '';
+      const category: DfxErrorCategory = message.includes('argon2_resources_unavailable') ?
+        DfxErrorCategory.ACCESS_RESTRICTED : DfxErrorCategory.DECRYPTION_FAILED;
+      DfxManager.report('crypto', 'kdf_error', {
+        err: String(category),
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
+      if (message.includes('argon2_resources_unavailable')) {
         throw new Error('argon2_resources_unavailable');
       }
       throw new Error('Argon2 computation failed');
@@ -166,7 +180,6 @@ export class CryptoUtil {
       return symKey;
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to generate symmetric key, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -200,7 +213,6 @@ export class CryptoUtil {
       return new util.Base64Helper().encodeToStringSync(decryptedData.data);
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to decrypt, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -241,7 +253,6 @@ export class CryptoUtil {
       return difference === 0;
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to verify HMAC, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -268,7 +279,6 @@ export class CryptoUtil {
       throw new Error('MAC verification failed');
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to decrypt, error message: ${error.message}`);
       throw new Error(`Failed to decrypt: ${error.message}`);
     }
   }
@@ -337,7 +347,6 @@ export class CryptoUtil {
       return new util.Base64Helper().encodeToStringSync(cipherData.data);
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to encrypt, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -373,7 +382,6 @@ export class CryptoUtil {
       return new util.Base64Helper().encodeToStringSync(macResult.data);
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to generate HMAC, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -406,7 +414,6 @@ export class CryptoUtil {
       return `2.${ivStr}|${cipherText}|${hmac}`;
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to encrypt field, error message: ${error.message}`);
       throw new Error(err);
     }
   }

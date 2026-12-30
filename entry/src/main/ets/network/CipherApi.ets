@@ -15,7 +15,6 @@ import {
   CreateCipherInOrganizationRequest,
   VaultSyncResponse
 } from '../model/CipherModels';
-import { Logger } from '@nzy/logger';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { SessionTokenUtil } from '../utils/SessionTokenUtil';
 import { LoginRequestError } from '../model/LoginError';
@@ -76,7 +75,7 @@ export async function getAllCiphers(progress?: VaultSyncProgress): Promise<Vault
     }
     return snapshot;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to sync vault: ' + ErrorMessageUtil.getMessage(error as Object));
+
     return Promise.reject(error);
   });
 }
@@ -127,7 +126,7 @@ export async function getCipherById(id: string): Promise<Cipher> {
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to fetch cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -154,7 +153,7 @@ export async function createCipher(cipher: Cipher): Promise<Cipher> {
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to create cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -236,7 +235,7 @@ export async function updateCipher(id: string, cipher: Cipher): Promise<Cipher> 
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to update cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -255,7 +254,7 @@ export async function updateCipherPartial(id: string, request: CipherPartialRequ
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to update cipher item partially: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -275,7 +274,7 @@ export async function moveCipherToRecycler(id: string): Promise<void> {
   }).then(() => {
     return;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to recycle cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -295,7 +294,7 @@ export async function deleteCipher(id: string): Promise<void> {
   }).then(() => {
     return;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to delete cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -316,7 +315,7 @@ export async function restoreCipher(id: string): Promise<Cipher> {
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to update cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }

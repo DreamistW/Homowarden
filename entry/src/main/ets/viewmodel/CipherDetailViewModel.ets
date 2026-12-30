@@ -1,4 +1,4 @@
-import { Logger } from '@nzy/logger';
+import { SafeLogger } from '../utils/SafeLogger';
 import {
   Cipher,
   CipherCard,
@@ -22,6 +22,8 @@ import { DeviceUtil } from '../utils/DeviceUtil';
 import { relationalStore } from '@kit.ArkData';
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { canDeleteCipher, canRestoreCipher, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 
 /**
  * 负责密码项详情的本地解密、远端变更及加密数据落库
@@ -57,42 +59,82 @@ export class CipherDetailViewModel {
    */
   async getCipherDetail(cipher: Cipher, includeCollections: boolean = false,
     includeNotes: boolean = true): Promise<Cipher> {
-    this.isCipherDecrypted = false;
-    const accessRevision = VaultOrganizationRepository.accessRevision();
-    // 从此处开始填充供界面使用的明文对象，完成前禁止进入编辑保存流程
-    await VaultOrganizationRepository.refreshAccess(cipher);
-    const baseKey = await VaultOrganizationRepository.baseKey(cipher, this.symmetricKey);
-    if (includeCollections && cipher.organizationId) {
-      cipher.collectionNames = await VaultOrganizationRepository.loadCollectionNames(cipher, baseKey);
-    }
-    this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
-    // 列表已不再解密备注，详情和导出在这里按条目密钥补读。
-    if (includeNotes) {
-      cipher.notes = await this.decryptNotes(cipher.id);
-    }
-    // 根据类型获取详细信息
-    switch (cipher.type) {
-      case CipherItemType.LOGIN:
-        cipher.login = await this.getCipherLogin(cipher.id, cipher.viewPassword !== false);
-        break;
-      case CipherItemType.NOTE:
-        cipher.secureNote = await this.getCipherSecureNote(cipher.id);
-        break;
-      case CipherItemType.CARD:
-        cipher.card = await this.getCipherCard(cipher.id, cipher.viewPassword !== false);
-        break;
-      case CipherItemType.IDENTITY:
-        cipher.identity = await this.getCipherIdentity(cipher.id);
-        break;
-    }
+    let stage = 'access';
+    try {
+      this.isCipherDecrypted = false;
+      const accessRevision = VaultOrganizationRepository.accessRevision();
+      // 从此处开始填充供界面使用的明文对象，完成前禁止进入编辑保存流程
+      await VaultOrganizationRepository.refreshAccess(cipher);
+      const baseKey = await VaultOrganizationRepository.baseKey(cipher, this.symmetricKey);
+      if (includeCollections && cipher.organizationId) {
+        cipher.collectionNames = await VaultOrganizationRepository.loadCollectionNames(cipher, baseKey);
+      }
+      this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
+      stage = 'read';
+      // 列表已不再解密备注，详情和导出在这里按条目密钥补读。
+      if (includeNotes) {
+        cipher.notes = await this.decryptNotes(cipher.id);
+      }
+      // 根据类型获取详细信息
+      switch (cipher.type) {
+        case CipherItemType.LOGIN:
+          cipher.login = await this.getCipherLogin(cipher.id, cipher.viewPassword !== false);
+          break;
+        case CipherItemType.NOTE:
+          cipher.secureNote = await this.getCipherSecureNote(cipher.id);
+          break;
+        case CipherItemType.CARD:
+          cipher.card = await this.getCipherCard(cipher.id, cipher.viewPassword !== false);
+          break;
+        case CipherItemType.IDENTITY:
+          cipher.identity = await this.getCipherIdentity(cipher.id);
+          break;
+      }
 
-    // 获取自定义字段
-    cipher.fields = await this.getCipherFields(cipher.id);
-    if (cipher.organizationId && accessRevision !== VaultOrganizationRepository.accessRevision()) {
-      throw new Error('vault_cache_unavailable');
+      // 获取自定义字段
+      cipher.fields = await this.getCipherFields(cipher.id);
+      if (cipher.organizationId && accessRevision !== VaultOrganizationRepository.accessRevision()) {
+        stage = 'access';
+        throw new Error('vault_cache_unavailable');
+      }
+      this.isCipherDecrypted = true;
+      return cipher;
+    } catch (error) {
+      this.reportDetailLoadFailure(stage, error as Object);
+      throw error as Error;
     }
-    this.isCipherDecrypted = true;
-    return cipher;
+  }
+
+  private reportDetailLoadFailure(stage: string, error: Object): void {
+    const category = this.classifyFailure(error);
+    if (category === DfxErrorCategory.DECRYPTION_FAILED || category === DfxErrorCategory.DECRYPTION_PARTIAL ||
+      category === DfxErrorCategory.CACHE_PARTIAL_UNVERIFIED || category === DfxErrorCategory.SNAPSHOT_UNREADABLE) {
+      DfxManager.report('vault', 'decryption_failed', {
+        scope: 'single',
+        err: category
+      });
+    } else if (!this.batchRows) {
+      DfxManager.report('vault', 'detail_load_failed', {
+        stage: stage,
+        err: category
+      });
+    }
+  }
+
+  private classifyFailure(error: Object, local: boolean = false): DfxErrorCategory {
+    try {
+      const message = (error as Error).message;
+      if (message === 'cipher_action_not_allowed') {
+        return DfxErrorCategory.ACCESS_RESTRICTED;
+      }
+      if (message === 'cipher_not_decrypted') {
+        return DfxErrorCategory.VALIDATION_ERROR;
+      }
+      const category = DfxErrorClassifier.fromVaultError(error);
+      return local && category === DfxErrorCategory.OTHER ? DfxErrorCategory.STORAGE_ERROR : category;
+    } catch (_) {
+      return DfxErrorCategory.OTHER;
+    }
   }
 
   /** 优先从批量缓存读取，普通详情再按 ID 读取主表，只在详情使用时解密备注。 */
@@ -273,7 +315,6 @@ export class CipherDetailViewModel {
 
       return fields;
     } catch (error) {
-      Logger.error(`Failed to get cipher fields: ${error}`);
       throw new Error(`Failed to decrypt cipher fields: ${error}`);
     }
   }
@@ -284,6 +325,7 @@ export class CipherDetailViewModel {
    * @returns 更新后的密码项
    */
   async updateCipher(cipher: Cipher): Promise<Cipher> {
+    let stage = 'validation';
     try {
       if (!this.isCipherDecrypted) {
         throw new Error('cipher_not_decrypted');
@@ -294,12 +336,13 @@ export class CipherDetailViewModel {
       const encryptedCipher = await this.buildEncryptedCipher(cipher);
       await this.verifyEditAccess(cipher);
       // 调用 API 更新
+      stage = 'remote';
       const updatedCipher = await updateCipherApi(cipher.id, encryptedCipher);
+      stage = 'local';
       await this.verifyEditAccess(cipher);
       if (cipher.organizationId && accessRevision !== VaultOrganizationRepository.accessRevision()) {
         throw new Error('vault_cache_unavailable');
       }
-      Logger.info('Cipher updated successfully');
       // 本地数据库只接收加密对象，当前界面继续保留原明文对象
       const cipherForDatabase = this.buildUpdatedEncryptedCipher(encryptedCipher, updatedCipher);
       await DatabaseUtil.getInstance().updateCipherToDatabase(cipherForDatabase);
@@ -308,12 +351,21 @@ export class CipherDetailViewModel {
           VaultOrganizationRepository.accessValues(cipherForDatabase));
       }
       this.applyUpdatedCipherMetadata(cipher, cipherForDatabase);
+      this.reportMutationResult('edit', 'complete', DfxErrorCategory.NONE);
       return cipher;
     } catch (error) {
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Failed to update cipher: ${errorMessage}`);
+      this.reportMutationResult('edit', stage, this.classifyFailure(error as Object, stage === 'local'));
       throw error as Error;
     }
+  }
+
+  private reportMutationResult(action: string, stage: string, category: DfxErrorCategory): void {
+    DfxManager.report('vault', 'cipher_mutation_result', {
+      action: action,
+      stage: stage,
+      result: category === DfxErrorCategory.NONE ? 'ok' : 'fail',
+      err: category
+    });
   }
 
   /** 使用副本校验权限；旧表单缺失的密码不能在权限变化后被当作新值提交。 */
@@ -348,11 +400,9 @@ export class CipherDetailViewModel {
         cipher.revisionDate = updatedCipher.revisionDate;
         cipher.lastKnownRevisionDate = updatedCipher.revisionDate;
       }
-      Logger.info('Cipher favorite updated successfully');
       return cipher;
     } catch (error) {
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Failed to update cipher favorite: ${errorMessage}`);
+      SafeLogger.error('Failed to update cipher favorite');
       throw error as Error;
     }
   }
@@ -660,30 +710,33 @@ export class CipherDetailViewModel {
    * @param cipher 要删除的密码项
    */
   async deleteCipher(cipher: Cipher, isRealDelete: boolean): Promise<Cipher | null> {
+    const action = isRealDelete ? 'delete' : 'trash';
+    let stage = 'validation';
     try {
       await VaultOrganizationRepository.refreshAccess(cipher);
       if (!canDeleteCipher(cipher)) { throw new Error('cipher_action_not_allowed'); }
+      stage = 'remote';
       // 确认是否彻底删除
       if (isRealDelete) {
         await deleteCipher(cipher.id);
+        stage = 'local';
         await VaultOrganizationRepository.refreshAccess(cipher);
-        Logger.info('Cipher deleted successfully from server');
-
-        // 从本地数据库删除
-        await this.deleteFromLocalDatabase(cipher.id);
-        Logger.info('Cipher deleted from local database');
+        const cleaned = await this.deleteFromLocalDatabase(cipher.id);
+        this.reportMutationResult(action, cleaned ? 'complete' : 'local',
+          cleaned ? DfxErrorCategory.NONE : DfxErrorCategory.STORAGE_ERROR);
         return null;
       }
 
       await moveCipherToRecycler(cipher.id);
+      stage = 'local';
       await VaultOrganizationRepository.refreshAccess(cipher);
       const deletedDate = DeviceUtil.getISOTimestamp();
       await this.updateSoftDeletedCipherInLocalDatabase(cipher.id, deletedDate);
       cipher.deletedDate = deletedDate;
+      this.reportMutationResult(action, 'complete', DfxErrorCategory.NONE);
       return cipher;
     } catch (error) {
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Failed to delete cipher: ${errorMessage}`);
+      this.reportMutationResult(action, stage, this.classifyFailure(error as Object, stage === 'local'));
       throw error as Error;
     }
   }
@@ -699,8 +752,9 @@ export class CipherDetailViewModel {
    * 从本地数据库删除密码项
    * @param cipherId 密码项ID
    */
-  private async deleteFromLocalDatabase(cipherId: string): Promise<void> {
+  private async deleteFromLocalDatabase(cipherId: string): Promise<boolean> {
     try {
+      let cleaned = true;
       const escapedCipherId = cipherId.replace(/'/g, "''");
       // executeSql 无绑定参数接口，此处先转义引号以守住 SQL 文本边界
       await DatabaseUtil.getInstance().executeSql(
@@ -715,26 +769,26 @@ export class CipherDetailViewModel {
       const identityId = `${cipherId}_identity`;
       const noteId = `${cipherId}_note`;
 
-      // 尝试从各个表中删除（静默失败，因为可能不存在）
+      // 保留尽力清理行为。没有匹配行的删除仍算成功，只有数据库错误才标记清理失败。
       try {
         await DatabaseUtil.getInstance().deleteData(DBTableName.LOGINS, loginId);
-      } catch (e) {
-        // 忽略错误
+      } catch (_) {
+        cleaned = false;
       }
       try {
         await DatabaseUtil.getInstance().deleteData(DBTableName.CARDS, cardId);
-      } catch (e) {
-        // 忽略错误
+      } catch (_) {
+        cleaned = false;
       }
       try {
         await DatabaseUtil.getInstance().deleteData(DBTableName.IDENTITIES, identityId);
-      } catch (e) {
-        // 忽略错误
+      } catch (_) {
+        cleaned = false;
       }
       try {
         await DatabaseUtil.getInstance().deleteData(DBTableName.NOTES, noteId);
-      } catch (e) {
-        // 忽略错误
+      } catch (_) {
+        cleaned = false;
       }
 
       // 删除自定义字段
@@ -743,16 +797,15 @@ export class CipherDetailViewModel {
         if (fieldData.cipher_id === cipherId) {
           try {
             await DatabaseUtil.getInstance().deleteData(DBTableName.FIELDS, fieldData.id as string);
-          } catch (e) {
-            // 忽略错误
+          } catch (_) {
+            cleaned = false;
           }
         }
       }
 
-      Logger.info('Local database cleanup completed for cipher');
+      return cleaned;
     } catch (error) {
       const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Failed to delete from local database: ${errorMessage}`);
       throw new Error(errorMessage);
     }
   }
@@ -763,20 +816,22 @@ export class CipherDetailViewModel {
    * @returns 更新后的密码项
    */
   async restoreCipher(cipher: Cipher): Promise<Cipher> {
+    let stage = 'validation';
     try {
       await VaultOrganizationRepository.refreshAccess(cipher);
       if (!canRestoreCipher(cipher)) { throw new Error('cipher_action_not_allowed'); }
       // 调用 API 还原
+      stage = 'remote';
       const restoredCipher = await restoreCipher(cipher.id);
+      stage = 'local';
       await VaultOrganizationRepository.refreshAccess(cipher);
-      Logger.info('Cipher restored successfully');
 
       await this.updateRestoredCipherInLocalDatabase(cipher.id, restoredCipher.revisionDate || null);
       this.applyRestoredCipherMetadata(cipher, restoredCipher);
+      this.reportMutationResult('restore', 'complete', DfxErrorCategory.NONE);
       return cipher;
     } catch (error) {
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Failed to restore cipher: ${errorMessage}`);
+      this.reportMutationResult('restore', stage, this.classifyFailure(error as Object, stage === 'local'));
       throw error as Error;
     }
   }

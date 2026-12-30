@@ -2,7 +2,6 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
 import { commonEventManager } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
 import { LocaleState } from '../localization/LocaleState';
 
 export enum InterfaceLanguage {
@@ -56,7 +55,6 @@ export class AppearanceUtil {
     try {
       AppearanceUtil.applyLanguage(i18n.System.getSystemLanguage());
     } catch (error) {
-      Logger.error(`Failed to follow system language: ${JSON.stringify(error)}`);
     }
   }
 
@@ -74,7 +72,6 @@ export class AppearanceUtil {
           return;
         }
         if (error) {
-          Logger.error(`Failed to observe system language: ${JSON.stringify(error)}`);
           return;
         }
         AppearanceUtil.syncSystemLanguage();
@@ -82,7 +79,6 @@ export class AppearanceUtil {
       AppearanceUtil.syncSystemLanguage();
     } catch (error) {
       AppearanceUtil.stopLanguageObserver();
-      Logger.error(`Failed to observe system language: ${JSON.stringify(error)}`);
     }
   }
 
@@ -95,11 +91,9 @@ export class AppearanceUtil {
     try {
       commonEventManager.unsubscribe(subscriber, (error) => {
         if (error) {
-          Logger.error(`Failed to stop observing system language: ${JSON.stringify(error)}`);
         }
       });
     } catch (error) {
-      Logger.error(`Failed to stop observing system language: ${JSON.stringify(error)}`);
     }
   }
 
@@ -119,7 +113,6 @@ export class AppearanceUtil {
     try {
       AppearanceUtil.applyColor(context, AppearanceUtil.getColor());
     } catch (error) {
-      Logger.error(`Failed to restore interface color: ${JSON.stringify(error)}`);
     }
   }
 
@@ -134,7 +127,6 @@ export class AppearanceUtil {
     try {
       return AppearanceUtil.store?.getSync(key, 0) as number ?? 0;
     } catch (error) {
-      Logger.error(`Failed to load appearance preference: ${JSON.stringify(error)}`);
       return 0;
     }
   }
