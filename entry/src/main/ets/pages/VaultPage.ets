@@ -89,6 +89,7 @@ struct VaultContent {
   @Prop bottomContentInset: number = 0;
   @Prop splitLayout: boolean = false;
   @Prop quietInitialLoad: boolean = false;
+  @Prop initialSyncPending: boolean = false;
   @Prop @Watch('handleScrollToTop') scrollToTopRevision: number = 0;
   @Prop currentDetailId: string = '';
   onVaultDataChanged: (model: VaultViewModel, synced: boolean) => void = () => {};
@@ -363,6 +364,12 @@ struct VaultContent {
     return this.selectedType === FilterType.ALL && this.selectedFolderId === ALL_FOLDERS && !this.searchText.trim();
   }
 
+  /** 首次同步期间，本地无条目时显示加载状态，避免空库提示闪现。 */
+  private shouldShowInitialSyncLoading(): boolean {
+    return this.initialSyncPending && this.viewModel.allCiphers.length === 0 &&
+      this.viewModel.lastSuccessfulSyncAt === null && this.showVaultSections();
+  }
+
   /** 最近访问独立于主列表的搜索、类型和范围筛选。 */
   private refreshRecent(): void {
     this.recentItems = this.recentOpen && VaultViewModel.isSessionActive() ?
@@ -617,6 +624,8 @@ struct VaultContent {
             if (this.showInitialLoadingIndicator) {
               this.loadingContent()
             }
+          } else if (this.shouldShowInitialSyncLoading()) {
+            this.loadingContent()
           } else {
             // 搜索栏
             Row({ space: 8 }) {
@@ -1631,6 +1640,7 @@ export struct VaultPage {
       bottomContentInset: bottomContentInset,
       splitLayout: this.activeSplitView,
       quietInitialLoad: this.vaultDataSession === VaultViewModel.getSessionRevision(),
+      initialSyncPending: this.syncChange !== -1,
       scrollToTopRevision: this.vaultScrollToTopRevision,
       currentDetailId: this.currentDetailId,
       activationRevision: this.vaultActivationRevision,
