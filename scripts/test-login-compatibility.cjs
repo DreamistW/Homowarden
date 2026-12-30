@@ -93,7 +93,7 @@ async function run() {
   assert.equal(client.defaults.headers['X-Test'], 'kept');
   const headers = (await requestInterceptor({ headers: {}, url: '/connect/token' })).headers;
   assert.equal(headers['User-Agent'], 'Homowarden/2.0.2 (OpenHarmony)');
-  assert.equal(headers['bitwarden-client-version'], '2025.12.1');
+  assert.equal(headers['bitwarden-client-version'], '2026.10.2');
   const auth = load(file('network/AuthApi'));
   await auth.resendNewDeviceOtp({ Email: 'public@example.invalid', MasterPasswordHash: 'public-test' }, id);
   assert.equal(posts.at(-1).config.headers['Device-Identifier'], id);
