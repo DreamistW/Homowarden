@@ -15,6 +15,7 @@ import { FormIdStore } from '../utils/FormIdStore';
 import { CredentialStore } from '../utils/CredentialStore';
 import { QuickEntryManager } from '../utils/QuickEntryManager';
 import { AppearanceUtil } from '../utils/AppearanceUtil';
+import { DfxManager } from '../dfx/DfxManager';
 
 const DOMAIN = 0x0000;
 // PC 窗口最小尺寸（vp）允许进入手机布局，低高度内容由页面滚动承接。
@@ -81,11 +82,25 @@ export default class EntryAbility extends UIAbility {
         return DatabaseUtil.getInstance().createTable();
       }).catch((err: Error) => {
         hilog.error(DOMAIN, 'testTag', 'Failed to create database tables: %{public}s', err.message);
+        DfxManager.report('lifecycle', 'db_init_failed', {
+          db: 'vault',
+          sys_code: DfxManager.extractSysCode(err)
+        });
       });
-      ShareDatabaseUtil.init(this.context);
+      void ShareDatabaseUtil.init(this.context).catch((err: Error) => {
+        hilog.error(DOMAIN, 'testTag', 'Failed to initialize share database: %{public}s', err.message);
+        DfxManager.report('lifecycle', 'db_init_failed', {
+          db: 'share',
+          sys_code: DfxManager.extractSysCode(err)
+        });
+      });
       void this.initializeGeneratorDatabase();
     } catch (err) {
-      console.error(`Failed to init database. Error: ${JSON.stringify(err)}`);
+      hilog.error(DOMAIN, 'database', 'Failed to initialize database: %{public}s', JSON.stringify(err));
+      DfxManager.report('lifecycle', 'db_init_failed', {
+        db: 'vault',
+        sys_code: DfxManager.extractSysCode(err)
+      });
     }
   }
 
@@ -99,6 +114,10 @@ export default class EntryAbility extends UIAbility {
     } catch (err) {
       const error = err as Error;
       hilog.error(DOMAIN, 'testTag', 'Failed to initialize generator database: %{public}s', error.message);
+      DfxManager.report('lifecycle', 'db_init_failed', {
+        db: 'generator',
+        sys_code: DfxManager.extractSysCode(error)
+      });
     }
   }
 

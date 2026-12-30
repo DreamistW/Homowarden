@@ -1,5 +1,5 @@
 import { Cipher } from '../model/CipherModels';
-import { Logger } from '@nzy/logger';
+import { SafeLogger } from './SafeLogger';
 import { LoginRequestError } from '../model/LoginError';
 import { bundleManager } from '@kit.AbilityKit';
 import { DataPreferences } from '@abner/datastore';
@@ -250,7 +250,7 @@ export class VaultDiagnostics {
   }
 
   static log(event: VaultDiagnosticEvent): void {
-    Logger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
+    SafeLogger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
   }
 
   /** 阶段一结束就记录，不等整次同步或解密完成。只写耗时、数量和稳定原因码。 */
@@ -270,7 +270,7 @@ export class VaultDiagnostics {
     if (reason.length > 0) {
       event.reason = reason;
     }
-    Logger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
+    SafeLogger.info(`[VAULT_DIAG] ${JSON.stringify(event)}`);
   }
 
   /** 只读取本机版本和服务器类型，缺少设置时不会影响密码库操作。 */

@@ -1,6 +1,6 @@
 import { AxiosResponse } from '@ohos/axios';
 import { bundleManager } from '@kit.AbilityKit';
-import { Logger } from '@nzy/logger';
+import { SafeLogger } from '../utils/SafeLogger';
 import { ResolvedServerEndpoints, ServerConfigResponse } from '../model/ServerEnvironment';
 import { ServerType } from '../utils/Constants';
 import { createHttpClient, getServerConfig } from './HttpClient';
@@ -28,7 +28,7 @@ export async function logLoginEnvironment(endpoints: ResolvedServerEndpoints): P
   } catch (_) {
     // 诊断失败不影响登录，也不把可能包含地址的异常写入日志。
   }
-  Logger.info(`[Login] Environment: serverType=${serverType}, serverVersion=${serverVersion}, ` +
+  SafeLogger.info(`[Login] Environment: serverType=${serverType}, serverVersion=${serverVersion}, ` +
     `clientVersionCode=${clientVersionCode}`);
 }
 
