@@ -114,7 +114,14 @@ async function run() {
     wait: async () => approvedKey, validateForResume: async () => {}, canResume: () => true, cancel() {}
   });
   const challenges = [];
+  const loginEvents = [];
+  const { DfxEventSchema } = load(file('dfx/DfxEventSchema'));
   const loadVm = loader({ ...commonMocks,
+    '../dfx/DfxManager': { DfxManager: { report(domain, name, fields) {
+      if (domain === 'auth' && name === 'login_result') {
+        loginEvents.push(DfxEventSchema.filter(domain, name, fields));
+      }
+    } } },
     [file('network/AuthApi')]: { accessToken: request => tokenHandler(request),
       sendEmailLogin: async request => { emailRequest = request; return true; },
       resendNewDeviceOtp: async (request, device) => { assert.equal(device, id); return true; } },
@@ -137,6 +144,8 @@ async function run() {
   const { LoginViewModel } = loadVm(file('viewmodel/LoginViewModel'));
   const { AppTextKey } = loadVm(file('localization/AppText'));
   const login = new LoginViewModel();
+  assert.equal(await login.login(), false);
+  assert.equal(loginEvents.pop().stage, 'prelogin');
   login.twoFactorToken = 'stale-code';
   login.needTwoFactor = true;
   login.needNewDevice = true;
@@ -157,6 +166,16 @@ async function run() {
   assert.equal(login.needNewDevice, true, 'the fresh challenge remains available after login starts');
   assert.equal(login.twoFactorToken, '');
   login.performLogin = performLogin;
+  const passwordLogin = login.clone();
+  passwordLogin.validateInput = () => true;
+  passwordLogin.saveServerConfig = login.saveServerConfig;
+  passwordLogin.performPrelogin = login.performPrelogin;
+  passwordLogin.deriveMasterKey = login.deriveMasterKey;
+  passwordLogin.hashMasterKey = login.hashMasterKey;
+  passwordLogin.performLogin = async () => true;
+  passwordLogin.saveLoginInfo = async () => true;
+  assert.equal(await passwordLogin.login(), true);
+  assert.equal(loginEvents.pop().stage, 'postlogin');
 
   login.twoFactorToken = 'old-two-factor-code';
   login.handleContinuationFailure({ response: { status: 400, data: {
@@ -203,6 +222,20 @@ async function run() {
     requester.kdfIterations = 600000;
     return true;
   };
+  const originalStart = startDeviceLogin;
+  startDeviceLogin = async () => { throw new Error('device_login_denied'); };
+  assert.equal(await requester.loginWithDevice(() => true, () => {}), false);
+  assert.equal(loginEvents.pop().stage, 'device_request');
+  startDeviceLogin = originalStart;
+  const prelogin = requester.performPrelogin;
+  requester.performPrelogin = async () => false;
+  assert.equal(await requester.loginWithDevice(() => true, () => {}), false);
+  assert.equal(loginEvents.pop().stage, 'device_token');
+  requester.performPrelogin = prelogin;
+  tokenHandler = async () => { throw { response: { status: 503, data: {} } }; };
+  assert.equal(await requester.loginWithDevice(() => true, () => {}), false);
+  assert.equal(loginEvents.pop().stage, 'device_token');
+  loginEvents.length = 0;
   tokenHandler = async request => {
     assert.equal(request.password, 'approved-code');
     assert.equal(request.authRequest, 'request-id');
@@ -210,12 +243,19 @@ async function run() {
   };
   assert.equal(await requester.loginWithDevice(() => true, value => assert.equal(value, 'test-fingerprint')), false);
   assert.equal(savedLogin, undefined);
+  assert.equal(loginEvents.length, 0, 'an intermediate verification challenge is not a login failure');
   const continuation = requester.clone();
   assert.equal(continuation.needTwoFactor, true);
   assert.equal(await continuation.doSendEmailLogin(), true);
   assert.equal(emailRequest.AuthRequestId, 'request-id');
   assert.equal(emailRequest.AuthRequestAccessCode, 'approved-code');
   assert.equal(emailRequest.MasterPasswordHash, '');
+  continuation.twoFactorToken = '000000';
+  tokenHandler = async () => { throw { response: { status: 400, data: {
+    error_description: 'Two-step token is invalid. Try again.' } } }; };
+  assert.equal(await continuation.continueLogin(), false);
+  assert.deepEqual(loginEvents.map(event => event.stage), ['device_2fa']);
+  loginEvents.length = 0;
   continuation.twoFactorToken = '123456';
   tokenHandler = async request => {
     assert.equal(request.authRequest, 'request-id');
@@ -225,6 +265,7 @@ async function run() {
       Key: '2.iv|wrapped-key|mac' };
   };
   assert.equal(await continuation.continueLogin(), true);
+  assert.deepEqual(loginEvents.map(event => event.stage), ['device_key_validation']);
   assert.equal(savedLogin[DEVICE_LOGIN_USER_KEY], approvedKey);
   assert.equal(savedLogin[USER_KEY], '2.iv|wrapped-key|mac');
   assert.equal(savedLogin[MASTER_KEY], '');

@@ -39,6 +39,8 @@ import { LogSanitizer } from '../utils/LogSanitizer';
 import { DECRYPTION_UNSUPPORTED, LoginDecryptionMaterial, LoginResponseUtil,
   PASSWORD_RESET_REQUIRED } from '../utils/LoginResponseUtil';
 import { DeviceLoginRequester } from '../network/DeviceLoginRequester';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 
 /** 同一登录页内保留尚未过期的请求，关闭等待弹窗时只停止监听。 */
 class PendingDeviceLogin {
@@ -91,6 +93,8 @@ export class LoginViewModel {
   deviceName: string = '';
   // 设备信息初始化状态
   private deviceInfoInitialized: boolean = false;
+  private loginStage: string = 'prelogin';
+  private tokenHttpStatus: number = 0;
   private deviceLoginMode: boolean = false;
   private deviceLoginRawUserKey: string = '';
   private deviceLoginRequestId: string = '';
@@ -247,6 +251,7 @@ export class LoginViewModel {
 
       this.accessTokenResponse = await accessToken(request);
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
+      this.tokenHttpStatus = 200;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
       Logger.info('Login successful, tokens received');
       return true;
@@ -294,6 +299,7 @@ export class LoginViewModel {
 
       this.accessTokenResponse = await accessToken(request);
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
+      this.tokenHttpStatus = 200;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
       Logger.info('Login successful, tokens received');
       return true;
@@ -328,6 +334,7 @@ export class LoginViewModel {
 
       this.accessTokenResponse = await accessToken(request);
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) return false;
+      this.tokenHttpStatus = 200;
       this.successMessage = new AppText(AppTextKey.LOGIN_SUCCESS);
       Logger.info('Login successful, tokens received');
       return true;
@@ -522,6 +529,8 @@ export class LoginViewModel {
     this.deviceLoginRawUserKey = '';
     this.deviceLoginRequestId = '';
     this.deviceLoginAccessCode = '';
+    this.loginStage = 'device_request';
+    this.tokenHttpStatus = 0;
     if (!this.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.email.trim())) {
       this.errorMessage = new AppText(AppTextKey.EMAIL_INVALID);
       this.clearDeviceLoginSecrets();
@@ -562,16 +571,27 @@ export class LoginViewModel {
       } finally {
         rawUserKeyBytes.fill(0);
       }
-      // The token endpoint still owns the supported KDF and wrapped-key response shape.
+      this.loginStage = 'device_token';
       if (!await this.performPrelogin()) {
+        if (currentAttempt()) {
+          this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
+        }
         return false;
       }
       if (!currentAttempt()) return false;
       if (!await this.performLogin()) {
+        // 验证挑战将在后续提交时记录最终结果。
+        if (currentAttempt() && !this.needTwoFactor && !this.needNewDevice) {
+          this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
+        }
         return false;
       }
       if (!currentAttempt()) return false;
-      return await this.saveLoginInfo();
+      this.loginStage = 'device_key_validation';
+      const saved = await this.saveLoginInfo();
+      this.reportLoginResult(saved ? 'ok' : 'fail', saved ? DfxErrorCategory.NONE :
+        this.errorCategoryForLoginError(this.lastError), this.loginStage);
+      return saved;
     } catch (error) {
       if (error instanceof Error && error.message === 'device_login_denied' && attemptedRequester) {
         this.discardPendingDeviceLoginForRequester(attemptedRequester);
@@ -580,6 +600,7 @@ export class LoginViewModel {
       this.lastError = error as Object;
       this.logAuthenticationFailure('device login', error as Object);
       this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
+      this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
       return false;
     } finally {
       if (this.deviceLoginIsCurrent === isCurrent && !this.needTwoFactor && !this.needNewDevice) {
@@ -696,6 +717,11 @@ export class LoginViewModel {
     const deviceLoginIsCurrent = this.deviceLoginIsCurrent;
     this.errorMessage = undefined;
     this.lastError = null;
+    this.loginStage = this.needTwoFactor || this.needNewDevice ? '2fa' : 'token';
+    if (deviceLoginAttempt) {
+      this.loginStage = this.needTwoFactor || this.needNewDevice ? 'device_2fa' : 'device_token';
+    }
+    this.tokenHttpStatus = 0;
     try {
       let loginSuccess: boolean = false;
       if (this.needTwoFactor) {
@@ -707,15 +733,33 @@ export class LoginViewModel {
         loginSuccess = await this.performLoginWithNewDevice();
       } else {
         this.errorMessage = new AppText(AppTextKey.VERIFICATION_REQUIRED);
+        if (deviceLoginAttempt) {
+          this.reportLoginResult('fail', DfxErrorCategory.VALIDATION_ERROR, this.loginStage);
+        }
         return false;
       }
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
         return false;
       }
       if (!loginSuccess) {
+        if (deviceLoginAttempt) {
+          this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
+        }
         return false;
       }
-      return await this.saveLoginInfo();
+      this.loginStage = deviceLoginAttempt ? 'device_key_validation' : 'postlogin';
+      if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
+        return false;
+      }
+      const saved = await this.saveLoginInfo();
+      if (deviceLoginAttempt) {
+        if (saved) {
+          this.reportLoginResult('ok', DfxErrorCategory.NONE, this.loginStage);
+        } else {
+          this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
+        }
+      }
+      return saved;
     } catch (error) {
       if (!this.isDeviceLoginAttemptValid(deviceLoginAttempt, deviceLoginIsCurrent)) {
         return false;
@@ -723,7 +767,82 @@ export class LoginViewModel {
       this.lastError = error as Object;
       this.logAuthenticationFailure('login continuation', error as Object);
       this.errorMessage = new AppText(AppTextKey.LOGIN_FAILED);
+      if (deviceLoginAttempt) {
+        this.reportLoginResult('fail', this.errorCategoryForLoginError(this.lastError), this.loginStage);
+      }
       return false;
+    }
+  }
+
+  private reportLoginResult(result: string, err: DfxErrorCategory, stage: string): void {
+    try {
+      let status = 200;
+      let category = err;
+      if (result !== 'ok') {
+        if ((stage === 'postlogin' || stage === 'device_key_validation') && this.tokenHttpStatus > 0) {
+          status = this.tokenHttpStatus;
+        } else {
+          status = this.extractHttpStatus(this.lastError);
+        }
+        // status=0 说明请求未达服务器，凭据类失败（auth_failed）不成立。
+        // 真实网络原因由同会话的 net/request_failed 事件携带，这里归类 other 防止误导。
+        if (status === 0 && category === DfxErrorCategory.AUTH_FAILED) {
+          category = DfxErrorCategory.OTHER;
+        }
+      }
+      DfxManager.report('auth', 'login_result', {
+        result: result,
+        err: String(category),
+        stage: stage,
+        status: status
+      });
+    } catch (_) {
+      // DFX 上报失败不得影响登录流程。
+    }
+  }
+
+  /** 新设备验证码的令牌校验结果只携带固定错误分类。 */
+  private reportNewDeviceOtp(action: string, err: string): void {
+    try {
+      DfxManager.report('auth', 'new_device_otp', { action: action, err: err });
+    } catch (_) {
+      // 埋点失败不得影响新设备验证流程。
+    }
+  }
+
+  private errorCategoryForLoginError(error: Object | null | undefined): DfxErrorCategory {
+    try {
+      if (!error) {
+        if (this.errorMessage) {
+          return DfxErrorClassifier.fromLoginCategory(this.errorMessage.key);
+        }
+        return DfxErrorCategory.OTHER;
+      }
+      const category = DfxErrorClassifier.fromLoginError(error as LoginRequestError);
+      if (category !== DfxErrorCategory.OTHER) {
+        return category;
+      }
+      if (this.errorMessage) {
+        const mapped = DfxErrorClassifier.fromLoginCategory(this.errorMessage.key);
+        if (mapped !== DfxErrorCategory.OTHER) {
+          return mapped;
+        }
+      }
+      return category;
+    } catch (_) {
+      return DfxErrorCategory.OTHER;
+    }
+  }
+
+  private extractHttpStatus(error: Object | null | undefined): number {
+    if (!error) {
+      return 0;
+    }
+    try {
+      const codes = ErrorMessageUtil.getDiagnosticCodes(error);
+      return codes.httpStatus ?? 0;
+    } catch (_) {
+      return 0;
     }
   }
 
