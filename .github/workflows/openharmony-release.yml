@@ -52,12 +52,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
       - name: Restore toolchain
         id: toolchain
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/openharmony-ci
-          key: oh-api23-linux-${{ hashFiles('.github/scripts/install-openharmony.sh') }}
+          key: oh-api26-linux-clt621-${{ hashFiles('.github/scripts/install-openharmony.sh') }}
 
       - name: Install system libraries
         run: |
@@ -108,9 +113,6 @@ jobs:
           npm config set @ohos:registry https://repo.harmonyos.com/npm/
           ohpm config set registry https://ohpm.openharmony.cn/ohpm/
           ohpm install --all
-          export DEVECO_SDK_HOME="$OHOS_BASE_SDK_HOME"
-          # Use the official public CLT wrapper directly; devecocli's Linux
-          # integration requires the separately distributed CLT 26 or later.
           hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=release --no-daemon
         env:
           OHOS_BUILD_ABI: ${{ matrix.abi }}

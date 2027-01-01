@@ -125,12 +125,16 @@ Homowarden is available on Huawei AppGallery:
 
 ## Project dependencies
 
-- ArkTS / ArkUI / OpenHarmony API 23+
+- ArkTS / ArkUI / OpenHarmony API 26+
 - `@ohos/axios`: Bitwarden HTTP APIs
 - `@huozhiniao/argon2`: Argon2id key derivation
 - `@abner/datastore`: preference storage
 - `@nzy/logger`: logging
 - Native ZBar QR decoding (OpenHarmony only)
+
+## OpenHarmony CI toolchain
+
+The OpenHarmony release workflow uses the API 26 (platform version 26.0.0) public SDK and Linux x64 build tools. The SDK is downloaded from HuaweiCloud's OpenHarmony 7.0 Release public archive; the Hvigor and OHPM package comes from HuaweiCloud `harmonyos/compiler/hvigor/26.0.0.621` (Beta). The installer pins and verifies both archive SHA-256 digests, then checks SDK metadata and required tool files both after installation and after cache restore. The workflow provides Node.js 24 through `actions/setup-node`.
 
 ## Notes
 
