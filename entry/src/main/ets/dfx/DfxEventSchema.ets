@@ -21,6 +21,8 @@ const EVENTS: Map<string, EventFields> = new Map<string, EventFields>([
   ])],
   ['auth/unlock_result', new Map<string, string[]>([ ['result', RESULT], ['err', ERROR], ['method', ['password', 'biometric']] ])],
   ['auth/twofa_result', new Map<string, string[]>([ ['result', RESULT], ['err', ERROR], ['provider', ['password', 'email_otp']] ])],
+  ['auth/security_key_result', new Map<string, string[]>([ ['result', ['ok', 'fail', 'cancel']],
+    ['transport', ['usb', 'nfc']], ['err', ERROR], ['ctap', []], ['nfcCode', []] ])],
   ['auth/new_device_otp', new Map<string, string[]>([ ['action', ['sent', 'resent', 'verified', 'failed']], ['err', ERROR] ])],
   ['auth/lock_triggered', new Map<string, string[]>([ ['reason', ['manual', 'auto_timeout', 'launch', 'refresh_fail']] ])],
   ['auth/session_refresh', new Map<string, string[]>([ ['result', RESULT], ['err', ['none', 'session_expired', 'refresh_failed', 'auth_expired', 'other']] ])],
@@ -91,14 +93,30 @@ export class DfxEventSchema {
         if (typeof value === 'string' && options.includes(value)) {
           output[key] = value;
         }
-      } else if (DfxEventSchema.isAllowedValue(key, value)) {
+      } else if (DfxEventSchema.isAllowedValue(key, value, input)) {
         output[key] = value;
       }
     });
   }
 
-  private static isAllowedValue(key: string, value: DfxValue | undefined): boolean {
+  private static isAllowedValue(key: string, value: DfxValue | undefined,
+    input: Record<string, DfxValue>): boolean {
     switch (key) {
+      case 'nfcCode':
+        // 只记录 NFC 平台错误码，协议状态优先，避免两个来源混用。
+        return input.result === 'fail' && input.transport === 'nfc' && input.ctap === undefined &&
+          typeof value === 'number' && [201, 401, 801, 3100101, 3100201, 3100202, 3100203, 3100204, 3100205].includes(value);
+      case 'ctap':
+        // ctap 仅允许 result=fail 时携带：CTAP2 状态字节 0-255（USB/NFC），或 NFC SW 0-65535（仅 transport=nfc）；
+        // USB 传输状态（TRANSFER_*）由 statusSource 排除且数值范围亦在此二次拦截。
+        if (input.result !== 'fail' || typeof value !== 'number' || !Number.isInteger(value) ||
+          value < 0 || value > 0xffff) {
+          return false;
+        }
+        if (input.transport !== 'nfc' && value > 0xff) {
+          return false;
+        }
+        return true;
       case 'ver':
         return typeof value === 'string' && /^(?:unknown|[0-9]{1,5}(?:\.[0-9]{1,5}){1,3})$/.test(value);
       case 'sid':

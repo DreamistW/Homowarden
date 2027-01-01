@@ -1,4 +1,4 @@
-import { Cipher } from '../model/CipherModels';
+import { Cipher, CipherAttachment } from '../model/CipherModels';
 import { FolderOption, FolderView } from '../model/FolderModels';
 import { VaultDelta } from './VaultDelta';
 import { AutoLockUtil } from './AutoLockUtil';
@@ -179,6 +179,8 @@ export class VaultListCache {
   private static copyListCipher(item: Cipher): Cipher {
     return {
       id: item.id,
+      data: item.data,
+      encryptedByKeyId: item.encryptedByKeyId,
       type: item.type,
       name: item.name,
       favorite: item.favorite,
@@ -197,6 +199,7 @@ export class VaultListCache {
       card: null,
       identity: null,
       secureNote: null,
+      attachments: VaultListCache.copyAttachments(item.attachments),
       collectionIds: item.collectionIds?.slice(),
       key: item.key,
       encryptedFor: item.encryptedFor,
@@ -208,8 +211,21 @@ export class VaultListCache {
       identityLastName: item.identityLastName,
       cardNumber: item.cardNumber,
       hasTotp: item.hasTotp,
+      hasUrl: item.hasUrl,
       copyFields: item.copyFields?.slice()
     };
+  }
+
+  private static copyAttachments(attachments: CipherAttachment[] | null | undefined): CipherAttachment[] | null | undefined {
+    if (attachments === null || attachments === undefined) {
+      return attachments;
+    }
+    const copies: CipherAttachment[] = [];
+    for (const attachment of attachments) {
+      copies.push({ id: attachment.id, fileName: attachment.fileName, size: attachment.size,
+        sizeName: attachment.sizeName, url: attachment.url, key: attachment.key });
+    }
+    return copies;
   }
 
   private static copyBaseline(baseline: VaultBaseline): VaultBaseline {

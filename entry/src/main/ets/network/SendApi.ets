@@ -29,9 +29,10 @@ const FILE_UPLOAD_TIMEOUT = 120000;
 const DIRECT_FILE_UPLOAD_TIMEOUT = 15 * 60 * 1000;
 const AZURE_BLOCK_BYTES = 4 * 1024 * 1024;
 
-/** 区分常规请求、创建请求和需要识别上传限制的文件创建请求。 */
+/** 区分常规请求、管理读取和需要确认写入结果的创建请求。 */
 enum SendRequestKind {
   NORMAL,
+  MANAGEMENT_GET,
   CREATE,
   CREATE_FILE
 }
@@ -78,7 +79,8 @@ export class SendApiSession {
   /** 通过拥有者 ID 读取条目，访问链接的 accessId 不用于管理接口。 */
   async get(id: string): Promise<SendJson> {
     const path = this.recordPath(id);
-    const response: AxiosResponse<SendJson> = await this.request<SendJson>(() => this.client.get(path, this.config));
+    const response: AxiosResponse<SendJson> = await this.request<SendJson>(
+      () => this.client.get(path, this.config), SendRequestKind.MANAGEMENT_GET);
     const body = response.data;
     if (!body || typeof body.id !== 'string' || body.id.toLowerCase() !== id.toLowerCase()) {
       throw new Error('send_response_invalid');
@@ -336,6 +338,10 @@ export class SendApiSession {
       this.assertCurrent();
       const status = (error as AxiosError).response?.status ??
         ErrorMessageUtil.getDiagnosticCodes(error as Object).httpStatus ?? undefined;
+      if (kind === SendRequestKind.MANAGEMENT_GET && this.isVaultwarden && status === 400 &&
+        /^send not found[.!]?$/i.test(ErrorMessageUtil.getUserMessage(error as Object).trim())) {
+        throw new Error('send_not_found');
+      }
       if (kind === SendRequestKind.CREATE_FILE && status !== undefined && status >= 400 && status < 500 &&
         status !== 401 && status !== 408) {
         const rejection = this.fileRejection(status, ErrorMessageUtil.getUserMessage(error as Object));
@@ -352,7 +358,8 @@ export class SendApiSession {
       if (status === 404) {
         throw new Error('send_not_found');
       }
-      if (kind !== SendRequestKind.NORMAL && (status === undefined || status >= 500 ||
+      if ((kind === SendRequestKind.CREATE || kind === SendRequestKind.CREATE_FILE) &&
+        (status === undefined || status >= 500 ||
         (kind === SendRequestKind.CREATE_FILE && status === 408))) {
         throw new Error('send_create_unknown');
       }

@@ -6,6 +6,7 @@ import { CredentialStore } from './CredentialStore';
 import { CryptoUtil } from './CryptoUtil';
 import { DBTableName, PRIVATE_KEY } from './Constants';
 import { DatabaseUtil } from './DatabaseUtil';
+import { BitwardenAccountCrypto } from './BitwardenAccountCrypto';
 
 /** 组织、集合筛选值与个人文件夹 ID 使用不同命名空间。 */
 export const ORGANIZATION_SCOPE = 'organization:';
@@ -59,12 +60,17 @@ export class VaultOrganizationRepository {
     const base64 = new util.Base64Helper();
     let privateKey: cryptoFramework.PriKey;
     try {
-      const userKey = base64.decodeSync(symmetricKey);
-      if (!wrappedPrivateKey.startsWith('2.') ||
-        !await CryptoUtil.verifyHMAC(wrappedPrivateKey, userKey.slice(32))) {
-        return keys;
+      let der: Uint8Array;
+      if (wrappedPrivateKey.startsWith('7.')) {
+        der = await BitwardenAccountCrypto.unwrapPrivateKey(wrappedPrivateKey, symmetricKey);
+      } else {
+        const userKey = base64.decodeSync(symmetricKey);
+        if (!wrappedPrivateKey.startsWith('2.') ||
+          !await CryptoUtil.verifyHMAC(wrappedPrivateKey, userKey.slice(32))) {
+          return keys;
+        }
+        der = base64.decodeSync(await CryptoUtil.decryptAESCBC(wrappedPrivateKey, userKey.slice(0, 32)));
       }
-      const der = base64.decodeSync(await CryptoUtil.decryptAESCBC(wrappedPrivateKey, userKey.slice(0, 32)));
       try {
         privateKey = (await cryptoFramework.createAsyKeyGenerator('RSA2048').convertKey(null, { data: der })).priKey;
       } finally {

@@ -7,6 +7,7 @@ import { ResolvedServerEndpoints } from '../model/ServerEnvironment';
 import { DeviceUtil } from '../utils/DeviceUtil';
 import { DeviceLoginFingerprint } from '../utils/DeviceLoginFingerprint';
 import { LoginErrorResponse } from '../model/LoginError';
+import { BitwardenCose } from '../utils/BitwardenCose';
 
 /** 仅保留弹窗需要的 HTTP 信息，避免携带请求配置。 */
 class DeviceLoginHttpError extends Error {
@@ -383,7 +384,7 @@ export class DeviceLoginRequester {
       const cipher = cryptoFramework.createCipher('RSA2048|PKCS1_OAEP|SHA1|MGF1_SHA1');
       await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, key, null);
       decryptedBytes = (await cipher.doFinal({ data: encryptedBytes })).data;
-      if (decryptedBytes.length !== USER_KEY_BYTES) {
+      if (decryptedBytes.length !== USER_KEY_BYTES && !BitwardenCose.isUserKeyMaterial(decryptedBytes)) {
         throw new Error('device_login_invalid_response');
       }
       return new util.Base64Helper().encodeToStringSync(decryptedBytes);

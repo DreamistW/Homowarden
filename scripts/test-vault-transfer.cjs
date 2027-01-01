@@ -189,10 +189,14 @@ function serviceFixture({ sync = true, writeChunk = Infinity, selection = ['fake
       submitted = structuredClone(items);
     } },
     './VaultChangeNotifier': { VaultChangeNotifier: { setVaultReloadRequired() { reloads++; } } },
+    './BitwardenCipherBlob': { BitwardenCipherBlob: {} },
     './CredentialStore': { CredentialStore: { querySync() { return 'test-only-wrapped-key'; },
       sessionSync() { return { owner: 'test-owner', values: { user_key: 'test-only-wrapped-key',
         master_key: 'test-only-master' } }; } } },
-    './VaultCredentialKey': { VaultCredentialKey: { async resolve() { return 'test-only-key'; } } },
+    './VaultCredentialKey': { VaultCredentialKey: {
+      async resolve() { return 'test-only-key'; },
+      shouldWriteCipherBlob() { return false; }
+    } },
     './Constants': { USER_KEY: 'user_key', MASTER_KEY: 'master_key', DEVICE_LOGIN_USER_KEY: 'device_login_user_key',
       CipherItemType: { LOGIN: 1, NOTE: 2, CARD: 3, IDENTITY: 4 } },
     './CryptoUtil': { CryptoUtil: {

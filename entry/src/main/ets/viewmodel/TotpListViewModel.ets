@@ -12,6 +12,7 @@ import { AppText, AppTextKey } from '../localization/AppText';
 import { relationalStore } from '@kit.ArkData';
 import { VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import { VaultCredentialKey } from '../utils/VaultCredentialKey';
+import { BitwardenCipherBlob } from '../utils/BitwardenCipherBlob';
 
 /**
  * 解密包含 TOTP 的登录项，并在查看详情前重新验证主密码
@@ -58,6 +59,10 @@ export class TotpListViewModel {
     const ciphersWithTotp: Cipher[] = [];
     for (const cipher of loginCiphers) {
       cipher.login = emptyLogin;
+      if (!cipher.organizationId && cipher.data && cipher.hasTotp === true) {
+        ciphersWithTotp.push(cipher);
+        continue;
+      }
       const row = loginRowByCipherId.get(cipher.id);
       const encTotp = row ? (row.totp as string) : '';
       if (encTotp && encTotp.length > 0) {
@@ -74,6 +79,19 @@ export class TotpListViewModel {
     let failed = 0;
     await Promise.all(ciphersWithTotp.map(async (cipher) => {
       const row = loginRowByCipherId.get(cipher.id);
+      const hasPersonalCipherBlob = !cipher.organizationId && !!cipher.data && cipher.hasTotp === true;
+      if (hasPersonalCipherBlob) {
+        try {
+          if (cipher.viewPassword === false) { return; }
+          const opened = await BitwardenCipherBlob.open(cipher, this.symmetricKey);
+          cipher.login = { username: opened.login?.username ?? '', totp: opened.login?.totp ?? '',
+            password: null, passwordRevisionDate: null, uris: [] };
+        } catch (_) {
+          failed++;
+          cipher.login = emptyLogin;
+        }
+        return;
+      }
       if (!row) {
         cipher.login = emptyLogin;
         return;

@@ -32,6 +32,11 @@ export class AppErrorDialog {
     AppErrorDialog.show(uiContext, ErrorMessageUtil.getDisplayMessage(uiContext, error, fallback), includeSettingsHelp);
   }
 
+  /** 新建与编辑密码项共用本地化保存错误弹窗。 */
+  static showCipherSaveError(uiContext: UIContext, error: Object | null | undefined, fallback: ResourceStr): void {
+    AppErrorDialog.show(uiContext, ErrorMessageUtil.getCipherSaveDisplayMessage(uiContext, error, fallback));
+  }
+
   /** 独立错误弹窗在详情之后补充日志求助入口，沿用当前界面语言。 */
   private static messageWithHelp(uiContext: UIContext, message: ResourceStr, includeSettingsHelp: boolean): ResourceStr {
     if (!includeSettingsHelp) {

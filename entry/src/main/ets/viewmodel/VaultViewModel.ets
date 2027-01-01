@@ -4,7 +4,8 @@ import { getAccountRevisionDate, getAllCiphers, VaultSyncProgress } from '../net
 import { ALL_FOLDERS, FolderView, FolderOption, VaultFolder, VaultScopeGroup } from '../model/FolderModels';
 import { FolderRepository } from '../utils/FolderRepository';
 import {
-  Cipher, CipherCopyField, CipherDisplayNameKind, CipherDisplaySubtitleKind, CipherIdentity, VaultSyncResponse
+  Cipher, CipherAttachment, CipherCopyField, CipherDisplayNameKind, CipherDisplaySubtitleKind, CipherIdentity,
+  CipherUri, VaultSyncResponse
 } from '../model/CipherModels';
 import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import {
@@ -39,6 +40,7 @@ import { VaultDiagnostics, VaultDiagnosticEvent, VaultLoadCounts } from '../util
 import { CipherDetailViewModel } from './CipherDetailViewModel';
 import { VaultChangeNotifier } from '../utils/VaultChangeNotifier';
 import { VaultSyncKeyGuard } from '../utils/VaultSyncKeyGuard';
+import { BitwardenCipherBlob } from '../utils/BitwardenCipherBlob';
 import { VaultBaseline, VaultListCache, VaultListCacheContext, VaultListStats } from '../utils/VaultListCache';
 import { NativeDecryptBatchResult, NativeVaultDecrypt } from '../utils/NativeVaultDecrypt';
 import { DfxManager } from '../dfx/DfxManager';
@@ -551,11 +553,12 @@ export class VaultViewModel {
       responseCount = response.ciphers.length;
       for (const cipher of response.ciphers) {
         if (!cipher || typeof cipher.id !== 'string' || !cipher.id || !Number.isInteger(cipher.type) ||
-          typeof cipher.name !== 'string' || !cipher.name ||
+          (cipher.data != null && (typeof cipher.data !== 'string' || !cipher.data || !!cipher.organizationId)) ||
+          (!cipher.data && (typeof cipher.name !== 'string' || !cipher.name ||
           (cipher.type === CipherItemType.LOGIN && !cipher.login) ||
           (cipher.type === CipherItemType.CARD && !cipher.card) ||
           (cipher.type === CipherItemType.IDENTITY && !cipher.identity) ||
-          (cipher.type === CipherItemType.NOTE && !cipher.secureNote)) {
+          (cipher.type === CipherItemType.NOTE && !cipher.secureNote)))) {
           throw new Error('vault_sync_response_invalid');
         }
         VaultDiagnostics.recordCipherInput(counts, cipher);
@@ -903,6 +906,11 @@ export class VaultViewModel {
       await Promise.all(personalCiphers.slice(start, start + batchSize).map(async (cipher: Cipher) => {
         let decryptPhase = 'item_wrap';
         try {
+          if (cipher.data) {
+            decryptPhase = 'fields';
+            await BitwardenCipherBlob.open(cipher, symmetricKey);
+            return;
+          }
           const key = await CryptoUtil.decryptCipherKey(cipher.key, symmetricKey);
           decryptPhase = 'fields';
           await this.validatePersonalCipherFields(cipher, key);
@@ -1318,8 +1326,11 @@ export class VaultViewModel {
       return [];
     }
     const nativeStartedAt = Date.now();
-    const nativeCiphers = await this.buildCiphersFromDataNative(ciphersData, cipherKeysById, loginsById, cardsById,
-      identitiesById, counts, symmetricKey, organizationKeys, accessRows, reuse);
+    // 原生批处理只理解旧式字段；V2 行交给系统 COSE 路径。
+    const usesCose = ciphersData.some((row: relationalStore.ValuesBucket) => !!row.opaque_data ||
+      (typeof row.name === 'string' && (row.name as string).startsWith('7.')));
+    const nativeCiphers = usesCose ? null : await this.buildCiphersFromDataNative(ciphersData, cipherKeysById,
+      loginsById, cardsById, identitiesById, counts, symmetricKey, organizationKeys, accessRows, reuse);
     if (nativeCiphers !== null) {
       if (operationId) {
         VaultDiagnostics.logStage(operationId, source ?? '', 'native_list_decrypt',
@@ -1613,6 +1624,9 @@ export class VaultViewModel {
     const cipherId = cipherData.id as string;
     const cipher: Cipher = {
       id: cipherId,
+      data: cipherData.opaque_data as string || null,
+      attachments: typeof cipherData.opaque_attachments === 'string' ?
+        JSON.parse(cipherData.opaque_attachments as string) as CipherAttachment[] : null,
       type: cipherData.type as CipherItemType,
       name: cipherData.name as string,
       favorite: (cipherData.favorite as number) === 1,
@@ -1623,6 +1637,7 @@ export class VaultViewModel {
       revisionDate: rawRevisionDate,
       lastKnownRevisionDate: rawRevisionDate,
       deletedDate: cipherData.deleted_date as string || null,
+      archivedDate: cipherData.archived_date as string || null,
       // 列表不解密备注，详情和导出按需从主表解密。
       notes: null,
       key: keyData ? keyData.encrypted_key as string : null,
@@ -1637,6 +1652,7 @@ export class VaultViewModel {
     // 详情可以显示受限提示，是否可读取验证码仍由 viewPassword 决定。
     cipher.hasTotp = cipher.type === CipherItemType.LOGIN &&
       loginData?.totp !== null && loginData?.totp !== undefined && loginData.totp.toString().length > 0;
+    cipher.hasUrl = cipher.type === CipherItemType.LOGIN && this.hasStoredLoginUrl(loginData);
     cipher.copyFields = this.getEncryptedCopyFields(cipher.type, loginData, cardData, identityData);
     cipher.displayNameKind = CipherDisplayNameKind.USER_VALUE;
     cipher.displaySubtitleKind = CipherDisplaySubtitleKind.USER_VALUE;
@@ -1675,6 +1691,25 @@ export class VaultViewModel {
     return value !== undefined && value !== null && value.toString().length > 0;
   }
 
+  /** 列表不解密 URL，只判断 uris 密文列中是否存在非空地址并忽略旧版空 URI 占位。 */
+  private hasStoredLoginUrl(row: relationalStore.ValuesBucket | undefined): boolean {
+    const raw = row?.uris;
+    if (raw === undefined || raw === null) { return false; }
+    let parsed: CipherUri[];
+    try {
+      parsed = JSON.parse(raw.toString()) as CipherUri[];
+    } catch (_) {
+      return false;
+    }
+    if (!Array.isArray(parsed)) { return false; }
+    const legacyEmpty = /^2\.[A-Za-z0-9+/]{21}[AQgw]==\|\|$/;
+    return parsed.some((entry: CipherUri) => {
+      if (entry === null || typeof entry !== 'object') { return false; }
+      const uri = typeof entry.uri === 'string' ? entry.uri.trim() : '';
+      return uri.length > 0 && !legacyEmpty.test(uri);
+    });
+  }
+
   /** 解密失败时清除明文字段和复制可用性并降低权限，文案交界面按当前语言解析。 */
   private markCipherDecryptionFailed(cipher: Cipher): void {
     cipher.name = '';
@@ -1682,6 +1717,7 @@ export class VaultViewModel {
     cipher.displayNameKind = CipherDisplayNameKind.DECRYPTION_FAILED;
     cipher.displaySubtitleKind = CipherDisplaySubtitleKind.DECRYPTION_FAILED;
     cipher.notes = null;
+    cipher.hasUrl = false;
     cipher.copyFields = [];
     cipher.edit = false;
     if (cipher.organizationId) {
@@ -1703,6 +1739,11 @@ export class VaultViewModel {
     if (baseKey) {
       let decryptPhase = 'item_wrap';
       try {
+        if (cipher.data) {
+          decryptPhase = 'fields';
+          const opened = await BitwardenCipherBlob.open(cipher, baseKey);
+          return this.buildListCipherFromPlainCipher(opened);
+        }
         const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
         decryptPhase = 'fields';
         cipher.name = await CryptoUtil.decryptField(cipher.name, cipherKey);
@@ -2008,6 +2049,7 @@ export class VaultViewModel {
       id: cipher.id,
       type: cipher.type,
       name: cipher.name,
+      data: cipher.data,
       favorite: cipher.favorite,
       edit: cipher.edit,
       viewPassword: cipher.viewPassword,
@@ -2032,7 +2074,7 @@ export class VaultViewModel {
       fields: [],
       collectionIds: cipher.collectionIds || [],
       passwordHistory: null,
-      attachments: null,
+      attachments: cipher.data ? cipher.attachments || null : null,
       attachments2: null,
       key: cipher.key || null,
       encryptedFor: cipher.encryptedFor || null,
@@ -2045,8 +2087,18 @@ export class VaultViewModel {
       identityLastName: identityLastName,
       cardNumber: cipher.card?.number ?? cipher.cardNumber,
       hasTotp: cipher.hasTotp || (cipher.type === CipherItemType.LOGIN && !!cipher.login?.totp),
+      hasUrl: this.getPlainHasUrl(cipher),
       copyFields: this.getPlainCopyFields(cipher)
     };
+  }
+
+  /** 本地变更写回列表副本时按实际明文判断登录项是否存在非空 URL。 */
+  private getPlainHasUrl(cipher: Cipher): boolean {
+    if (cipher.type !== CipherItemType.LOGIN) { return false; }
+    return (cipher.login?.uris ?? []).some((entry: CipherUri) => {
+      if (entry === null || typeof entry !== 'object') { return false; }
+      return typeof entry.uri === 'string' && entry.uri.trim().length > 0;
+    });
   }
 
   /** 本地变更写回列表副本时按实际明文生成快捷复制字段集合，空字符串不生成菜单项。 */

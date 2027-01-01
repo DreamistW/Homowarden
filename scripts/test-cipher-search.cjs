@@ -74,7 +74,8 @@ function fixture() {
     } },
     '../utils/AutoLockUtil': {},
     '../utils/BackgroundErrorStore': {},
-    '../utils/LoginErrorUtil': {}
+    '../utils/LoginErrorUtil': {},
+    '../dfx/DfxManager': { DfxManager: { report() {} } }
   };
   mocks['./DatabaseUtil'] = mocks['../utils/DatabaseUtil'];
   mocks['./CryptoUtil'] = mocks['../utils/CryptoUtil'];
@@ -117,6 +118,91 @@ async function loadLogin(f, id, username, extra = {}) {
   return cipher;
 }
 
+test('列表投影仅在登录项包含非空 URL 时标记 hasUrl，并忽略空白与旧版空占位', async () => {
+  const f = fixture();
+  const empty = await loadLogin(f, 'no-url', 'user', { uris: '[]' });
+  assert.equal(empty.hasUrl, false);
+  const blank = await loadLogin(f, 'blank-url', 'user', {
+    uris: JSON.stringify([{ uri: '', uriChecksum: '' }])
+  });
+  assert.equal(blank.hasUrl, false);
+  const legacy = await loadLogin(f, 'legacy-empty', 'user', {
+    uris: JSON.stringify([{ uri: `2.${'A'.repeat(21)}A==||`, uriChecksum: '' }])
+  });
+  assert.equal(legacy.hasUrl, false);
+  const configured = await loadLogin(f, 'has-url', 'user', {
+    uris: JSON.stringify([{ uri: 'enc:https://example.test', uriChecksum: 'enc:checksum' }])
+  });
+  assert.equal(configured.hasUrl, true);
+  const nullUri = await loadLogin(f, 'null-url', 'user', { uris: '[null]' });
+  assert.equal(nullUri.hasUrl, false);
+  const laterStoredUrl = await loadLogin(f, 'later-url', 'user', {
+    uris: JSON.stringify([null, { uri: 7 }, { uri: 'enc:https://later.example.test' }])
+  });
+  assert.equal(laterStoredUrl.hasUrl, true);
+
+  const plain = {
+    id: 'plain', type: f.CipherItemType.LOGIN, name: 'plain', favorite: false, edit: true,
+    folderId: null, organizationId: null, creationDate: '', revisionDate: '', deletedDate: null,
+    notes: null, card: null, identity: null, secureNote: null, reprompt: 0,
+    login: { username: 'u', password: 'p', passwordRevisionDate: null, totp: null,
+      uris: [{ uri: '   ', uriChecksum: '' }] }
+  };
+  assert.equal(f.vault.buildListCipherFromPlainCipher(plain).hasUrl, false);
+  assert.equal(f.vault.buildListCipherFromPlainCipher({ ...plain,
+    login: { ...plain.login, uris: [null] } }).hasUrl, false);
+  assert.equal(f.vault.buildListCipherFromPlainCipher({ ...plain,
+    login: { ...plain.login, uris: [null, { uri: 7 }, { uri: 'https://later.example.test' }] } }).hasUrl, true);
+  assert.equal(f.vault.buildListCipherFromPlainCipher({ ...plain,
+    login: { ...plain.login, uris: [{ uri: ' https://example.test ', uriChecksum: '' }] } }).hasUrl, true);
+});
+
+test('详情 decryptUris 跳过 null URI，保留有效项并继续报告损坏密文', async () => {
+  const filename = path.join(root, 'viewmodel/CipherDetailViewModel.ets');
+  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS }
+  }).outputText;
+  const mocks = {
+    '../utils/SafeLogger': { SafeLogger: {} },
+    '../model/CipherModels': {},
+    '../utils/Constants': {},
+    '../utils/CryptoUtil': { CryptoUtil: { decryptField: async value => {
+      if (!value) return '';
+      if (!value.startsWith('enc:')) throw new Error('synthetic damaged ciphertext');
+      return value.slice(4);
+    } } },
+    '../utils/DatabaseUtil': {}, '../network/CipherApi': {}, '../utils/DeviceUtil': {},
+    '@kit.ArkData': { relationalStore: {} }, '../utils/ErrorMessageUtil': {},
+    '../utils/VaultOrganizationRepository': {}, '../dfx/DfxManager': {}, '../dfx/DfxErrorCategory': {},
+    '../utils/BitwardenCipherBlob': {}, '../utils/VaultCredentialKey': {}, '../model/CipherSaveError': {}
+  };
+  const module = { exports: {} };
+  vm.runInThisContext(`(function(require,module,exports){${output}\n})`, { filename })(
+    dep => {
+      assert.ok(Object.hasOwn(mocks, dep), `Unexpected dependency: ${dep}`);
+      return mocks[dep];
+    }, module, module.exports);
+  const { CipherDetailViewModel } = module.exports;
+
+  assert.deepEqual(await CipherDetailViewModel.decryptUris([null], 'synthetic-key'), []);
+  const legacyEmpty = `2.${'A'.repeat(21)}A==||`;
+  assert.deepEqual(await CipherDetailViewModel.decryptUris([
+    { uri: legacyEmpty, uriChecksum: legacyEmpty, match: 0 }
+  ], 'synthetic-key'), []);
+  assert.deepEqual(await CipherDetailViewModel.decryptUris([
+    null,
+    { uri: 'enc:https://example.test', uriChecksum: 'enc:checksum', match: 2 }
+  ], 'synthetic-key'), [
+    { uri: 'https://example.test', uriChecksum: 'checksum', match: 2 }
+  ]);
+  await assert.rejects(
+    CipherDetailViewModel.decryptUris([
+      { uri: 'broken-ciphertext', uriChecksum: '', match: 0 }
+    ], 'synthetic-key'),
+    /synthetic damaged ciphertext/
+  );
+});
+
 test('密码库首次加载后可按完整用户名、片段、大小写及首尾空白搜索', async () => {
   const f = fixture();
   const cipher = await loadLogin(f, 'login', 'Alice.Example@example.com');
@@ -125,6 +211,20 @@ test('密码库首次加载后可按完整用户名、片段、大小写及首�
     f.vault.filterCiphers(f.FilterType.ALL, query);
     assert.deepEqual(f.vault.filteredCiphers.map(item => item.id), ['login'], query);
   }
+});
+
+test('V2 本地编辑更新保留密封 data，详情再次打开时仍可解封', async () => {
+  const f = fixture();
+  const cipher = await loadLogin(f, 'login', 'old-user');
+  const localEdit = { ...cipher, data: '{"format_version":1,"wrapped_cek":"synthetic","envelope":"synthetic"}',
+    name: 'Edited V2 item', login: { username: 'New-User', totp: null } };
+  f.vault.applyLocalCipherChange(localEdit, f.FilterType.ALL, 'new-user');
+  assert.equal(f.vault.allCiphers[0].name, 'Edited V2 item');
+  assert.equal(f.vault.allCiphers[0].data, localEdit.data,
+    'detail loading must receive the sealed blob to open the latest saved fields');
+  assert.equal(f.vault.allCiphers[0].login, null);
+  f.vault.filterCiphers(f.FilterType.ALL, 'old-user');
+  assert.equal(f.vault.filteredCiphers.length, 0);
 });
 
 test('密码库本地新增或编辑后，立即按新用户名匹配并移除旧用户名匹配', async () => {
@@ -200,21 +300,25 @@ test('标题栏原位显示禁用进度，下拉刷新显示检查时间，未�
   const code = 'class Subject {\n' + methods.join('\n') + '\n}\nexports.Subject = Subject;';
   vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2021 } }).outputText, ctx);
   const calls = [];
+  let manualDeviceLoginChecks = 0;
   const current = { allCiphers: [], lastCheckedAt: 100, restoreLoadedListState(model) {
     this.lastCheckedAt = model.lastCheckedAt;
   } };
   const subject = Object.assign(new ctx.exports.Subject(), {
     isMounted: true, isLoading: true, viewModel: current, clearInitialIndicatorTimer() {},
+    startManualDeviceLoginRequestCheck() { manualDeviceLoginChecks++; },
     getLoadedVaultList: () => ({ allCiphers: current.allCiphers, lastSyncUnchanged: true, lastCheckedAt: 200 }),
     startVaultSync(source) { calls.push(source); }, applyCurrentFilter() { assert.fail('无需重建未变化的列表'); }
   });
   subject.refreshVault();
   assert.deepEqual(calls, []);
+  assert.equal(manualDeviceLoginChecks, 1);
   subject.handleSyncResult();
   assert.equal(current.lastCheckedAt, 200);
   subject.isLoading = false;
   subject.refreshVault();
   assert.deepEqual(calls, ['manual']);
+  assert.equal(manualDeviceLoginChecks, 2);
 });
 
 test('快速输入仅发布最新结果，清空立即生效，刷新、锁定和离开取消旧搜索', () => {

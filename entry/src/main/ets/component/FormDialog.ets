@@ -20,6 +20,8 @@ export struct FormDialog {
   confirm: () => Promise<void> = async () => {
   };
   @State private submitting: boolean = false;
+  // 默认保持提交时禁用取消；安全密钥等待触碰等场景可显式开启取消
+  cancelEnabledWhileSubmitting: boolean = false;
   @State private errorMessage: ResourceStr = '';
 
   aboutToAppear(): void {
@@ -79,7 +81,7 @@ export struct FormDialog {
           .height(48)
           .fontSize(16)
           .buttonStyle(ButtonStyleMode.TEXTUAL)
-          .enabled(!this.submitting)
+          .enabled(!this.submitting || this.cancelEnabledWhileSubmitting)
           .onClick(() => {
             this.controller.close();
             this.cancel();

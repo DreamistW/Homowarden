@@ -7,6 +7,9 @@ import { DatabaseUtil } from '../utils/DatabaseUtil';
 import { CipherDisplayMapping } from '../domain/CipherDisplayMapping';
 import { DfxManager } from '../dfx/DfxManager';
 import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
+import { BitwardenCipherBlob } from '../utils/BitwardenCipherBlob';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
+import { CipherSaveError } from '../model/CipherSaveError';
 
 /** 负责新建 Cipher 的表单状态、字段加密及本地持久化 */
 export class AddCipherViewModel {
@@ -19,7 +22,7 @@ export class AddCipherViewModel {
   folderId: string | null = null;
   loginItem: CipherLogin = {} as CipherLogin;
   loginUri: CipherUri = {} as CipherUri;
-  noteItem: CipherSecureNote = {} as CipherSecureNote;
+  noteItem: CipherSecureNote = { type: CipherFieldType.TEXT };
   cardItem: CipherCard = {} as CipherCard;
   identityItem: CipherIdentity = {} as CipherIdentity;
   notes: string = '';
@@ -199,6 +202,15 @@ export class AddCipherViewModel {
 
   // 构建加密项目
   private async buildEncryptedCipher(): Promise<Cipher> {
+    if (VaultCredentialKey.shouldWriteCipherBlob(this.symmetricKey)) {
+      const timestamp = DeviceUtil.getISOTimestamp();
+      const draft: Cipher = {
+        id: DeviceUtil.generateUUID(), type: this.type, name: this.name.trim(), favorite: false, edit: true,
+        folderId: this.folderId, organizationId: null, creationDate: timestamp, revisionDate: timestamp,
+        deletedDate: null, notes: null, login: null, card: null, identity: null, secureNote: null, reprompt: 0
+      };
+      return BitwardenCipherBlob.seal(this.buildCreatedPlainCipher(draft), this.symmetricKey);
+    }
     const encName = await CryptoUtil.encryptField(this.name.trim(), this.symmetricKey);
     const encNotes = this.notes && this.notes.trim().length > 0
       ? await CryptoUtil.encryptField(this.notes.trim(), this.symmetricKey)
@@ -234,6 +246,7 @@ export class AddCipherViewModel {
     // 服务端可能只返回部分字段，缺失值必须回退到已发送的加密载荷
     return {
       id: createdCipher.id || payload.id,
+      data: createdCipher.data || payload.data || null,
       type: createdCipher.type || payload.type,
       name: createdCipher.name || payload.name,
       favorite: createdCipher.favorite === undefined ? payload.favorite : createdCipher.favorite,
@@ -276,6 +289,7 @@ export class AddCipherViewModel {
     // 列表通知使用明文副本，禁止把服务端返回的密文直接展示到 UI
     return {
       id: createdCipher.id,
+      data: createdCipher.data,
       type: this.type,
       name: this.name.trim(),
       favorite: createdCipher.favorite,
@@ -298,7 +312,7 @@ export class AddCipherViewModel {
       passwordHistory: null,
       attachments: null,
       attachments2: null,
-      key: null,
+      key: createdCipher.key || null,
       encryptedFor: createdCipher.encryptedFor || null,
       reprompt: createdCipher.reprompt
     };
@@ -367,15 +381,24 @@ export class AddCipherViewModel {
     let stage = 'validation';
     try {
       this.submitting = true;
-      const payload = await this.buildEncryptedCipher();
+      let payload: Cipher;
+      try {
+        payload = await this.buildEncryptedCipher();
+      } catch (error) {
+        throw new CipherSaveError('cipher_save_encryption_failed', error as Object);
+      }
       stage = 'remote';
       const response = await createCipher(payload);
       stage = 'local';
-      const createdCipher = this.buildCreatedEncryptedCipher(payload, response);
-      await DatabaseUtil.getInstance().saveCipherToDatabase(createdCipher);
-      const result = this.buildCreatedPlainCipher(createdCipher);
-      this.reportCreateResult('complete', DfxErrorCategory.NONE);
-      return result;
+      try {
+        const createdCipher = this.buildCreatedEncryptedCipher(payload, response);
+        await DatabaseUtil.getInstance().saveCipherToDatabase(createdCipher);
+        const result = this.buildCreatedPlainCipher(createdCipher);
+        this.reportCreateResult('complete', DfxErrorCategory.NONE);
+        return result;
+      } catch (error) {
+        throw new CipherSaveError('cipher_save_local_persistence_failed', error as Object);
+      }
     } catch (err) {
       this.reportCreateFailure(stage, err as Object);
       this.submitError = err as Object;
@@ -389,7 +412,9 @@ export class AddCipherViewModel {
   private reportCreateFailure(stage: string, error: Object): void {
     let category = DfxErrorCategory.OTHER;
     try {
-      category = stage === 'local' ? DfxErrorCategory.STORAGE_ERROR : DfxErrorClassifier.fromVaultError(error);
+      const cause = (error as CipherSaveError).cause;
+      category = stage === 'local' ? DfxErrorCategory.STORAGE_ERROR :
+        DfxErrorClassifier.fromVaultError(cause ?? error);
     } catch (_) {
       // 无法读取错误分类时仍记录操作和失败阶段。
     }

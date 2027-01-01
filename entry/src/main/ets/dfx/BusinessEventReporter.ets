@@ -38,6 +38,9 @@ export interface DfxEventParams {
   iters?: number;
   size_kb?: number;
   cloned?: boolean;
+  transport?: string;
+  ctap?: number;
+  nfcCode?: number;
 }
 
 const INTERACTION_RATE_LIMIT_MS = 60 * 1000;
@@ -297,6 +300,9 @@ export class BusinessEventReporter {
     BusinessEventReporter.putNumber(target, 'iters', params.iters);
     BusinessEventReporter.putNumber(target, 'size_kb', params.size_kb);
     BusinessEventReporter.putBoolean(target, 'cloned', params.cloned);
+    BusinessEventReporter.putString(target, 'transport', params.transport);
+    BusinessEventReporter.putNumber(target, 'ctap', params.ctap);
+    BusinessEventReporter.putNumber(target, 'nfcCode', params.nfcCode);
   }
 
   private static putString(target: Record<string, string | number | boolean>, key: string,

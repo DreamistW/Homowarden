@@ -324,6 +324,39 @@ export async function restoreCipher(id: string): Promise<Cipher> {
 // 按协议字段显式映射，避免误处理 type、match、linkedId、布尔值和日期等元数据。
 function buildCipherJsonRequest(cipher: Cipher, includeLastKnownRevisionDate: boolean,
   userId: string): CipherJsonRequest {
+  if (cipher.data) {
+    // 整条目写入只发送密封数据和外层元数据。
+    if (!cipher.key || !cipher.encryptedByKeyId || cipher.organizationId) {
+      throw new Error('Invalid encrypted cipher blob');
+    }
+    return {
+      data: cipher.data,
+      encryptedByKeyId: cipher.encryptedByKeyId,
+      name: null,
+      notes: null,
+      login: null,
+      identity: null,
+      card: null,
+      secureNote: null,
+      sshKey: null,
+      bankAccount: null,
+      driversLicense: null,
+      passport: null,
+      fields: null,
+      passwordHistory: null,
+      attachments2: buildAttachmentRequests(cipher.attachments2),
+      type: cipher.type,
+      favorite: cipher.favorite,
+      reprompt: cipher.reprompt,
+      folderId: cipher.folderId,
+      organizationId: null,
+      key: cipher.key,
+      archivedDate: cipher.archivedDate || null,
+      lastKnownRevisionDate: includeLastKnownRevisionDate ?
+        (cipher.lastKnownRevisionDate || cipher.revisionDate) : null,
+      encryptedFor: userId
+    };
+  }
   return {
     notes: cipher.notes || null,
     attachments2: buildAttachmentRequests(cipher.attachments2),
@@ -347,6 +380,7 @@ function buildCipherJsonRequest(cipher: Cipher, includeLastKnownRevisionDate: bo
       })),
       uri: cipher.login.uri || null,
       autofillOnPageLoad: cipher.login.autofillOnPageLoad,
+      httpAuthenticationEnabled: cipher.login.httpAuthenticationEnabled,
       fido2Credentials: cipher.login.fido2Credentials ? cipher.login.fido2Credentials.map(
         (credential: CipherFido2Credential): CipherFido2CredentialJsonRequest => ({
           credentialId: credential.credentialId || null,

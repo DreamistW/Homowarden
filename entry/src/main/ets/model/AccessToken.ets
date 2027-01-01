@@ -56,6 +56,7 @@ export interface MasterPasswordUnlock {
   Salt?: string | null;
   salt?: string | null;
   ContainedKeyId?: string | null;
+  containedKeyId?: string | null;
 }
 
 export interface UserDecryptionOptions {
@@ -68,12 +69,37 @@ export interface UserDecryptionOptions {
 export interface AccountKeys {
   publicKeyEncryptionKeyPair?: PublicKeyEncryptionKeyPair | null;
   PublicKeyEncryptionKeyPair?: PublicKeyEncryptionKeyPair | null;
+  signatureKeyPair?: SignatureKeyPair | null;
+  SignatureKeyPair?: SignatureKeyPair | null;
+  securityState?: AccountSecurityState | null;
+  SecurityState?: AccountSecurityState | null;
 }
 
 export interface PublicKeyEncryptionKeyPair {
   wrappedPrivateKey?: string | null;
   WrappedPrivateKey?: string | null;
   publicKey?: string | null;
+  PublicKey?: string | null;
+  signedPublicKey?: string | null;
+  SignedPublicKey?: string | null;
+}
+
+/** V2 account signing material is returned beside the wrapped encryption key pair. */
+export interface SignatureKeyPair {
+  wrappedSigningKey?: string | null;
+  WrappedSigningKey?: string | null;
+  verifyingKey?: string | null;
+  VerifyingKey?: string | null;
+  signatureAlgorithm?: string | null;
+  SignatureAlgorithm?: string | null;
+}
+
+/** Signed account security state plus the server's redundant verified version. */
+export interface AccountSecurityState {
+  securityState?: string | null;
+  SecurityState?: string | null;
+  securityVersion?: number | null;
+  SecurityVersion?: number | null;
 }
 
 export enum TwoFactorProvider {

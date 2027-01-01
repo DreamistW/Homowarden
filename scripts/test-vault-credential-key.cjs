@@ -25,6 +25,17 @@ function loadKey(decrypt = async (wrapped, master) => `${master}:${wrapped}`) {
     if (dependency === './Constants') return {
       DEVICE_LOGIN_USER_KEY: 'device_login_user_key', MASTER_KEY: 'master_key', USER_KEY: 'user_key'
     };
+    if (dependency === './BitwardenAccountCrypto') return { BitwardenAccountCrypto: {
+      async unwrapUserKey() { throw new Error('V2 account crypto is outside this legacy fixture'); },
+      async verifyPersistedSession() { throw new Error('V2 account crypto is outside this legacy fixture'); }
+    } };
+    if (dependency === './LoginResponseUtil') return {
+      VAULT_CRYPTO_SESSION_KEY: 'vault_crypto_session', WRAPPED_USER_KEY_KEY: 'wrapped_user_key'
+    };
+    if (dependency === './BitwardenCose') return { BitwardenCose: {
+      userKey() { throw new Error('V2 COSE is outside this legacy fixture'); }
+    } };
+    if (dependency === './CredentialStore') return { CredentialStore: { sessionSync: () => ({ values: {} }) } };
     assert.fail(`Unexpected dependency: ${dependency}`);
   };
   vm.runInThisContext(`(function(require,module,exports){${output}\n})`, { filename })(

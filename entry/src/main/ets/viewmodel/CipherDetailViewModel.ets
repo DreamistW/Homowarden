@@ -24,6 +24,9 @@ import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 import { canDeleteCipher, canRestoreCipher, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
 import { DfxManager } from '../dfx/DfxManager';
 import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
+import { BitwardenCipherBlob } from '../utils/BitwardenCipherBlob';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
+import { CipherSaveError } from '../model/CipherSaveError';
 
 /**
  * 负责密码项详情的本地解密、远端变更及加密数据落库
@@ -68,6 +71,15 @@ export class CipherDetailViewModel {
       const baseKey = await VaultOrganizationRepository.baseKey(cipher, this.symmetricKey);
       if (includeCollections && cipher.organizationId) {
         cipher.collectionNames = await VaultOrganizationRepository.loadCollectionNames(cipher, baseKey);
+      }
+      if (cipher.data) {
+        stage = 'read';
+        const opened = await BitwardenCipherBlob.open(cipher, baseKey);
+        if (!includeNotes) {
+          opened.notes = null;
+        }
+        this.isCipherDecrypted = true;
+        return opened;
       }
       this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
       stage = 'read';
@@ -124,6 +136,11 @@ export class CipherDetailViewModel {
   private classifyFailure(error: Object, local: boolean = false): DfxErrorCategory {
     try {
       const message = (error as Error).message;
+      const cause = (error as CipherSaveError).cause;
+      if (cause && (message === 'cipher_save_encryption_failed' || message === 'cipher_save_local_persistence_failed')) {
+        const category = DfxErrorClassifier.fromVaultError(cause);
+        return local && category === DfxErrorCategory.OTHER ? DfxErrorCategory.STORAGE_ERROR : category;
+      }
       if (message === 'cipher_action_not_allowed') {
         return DfxErrorCategory.ACCESS_RESTRICTED;
       }
@@ -188,8 +205,8 @@ export class CipherDetailViewModel {
   static async decryptUris(uris: CipherUri[], cipherKey: string): Promise<CipherUri[]> {
     // 旧版把仅有空白的 URI 和校验和都写成缺少密文与 MAC 的占位，成对出现时视为无 URI。
     const legacyEmpty = /^2\.[A-Za-z0-9+/]{21}[AQgw]==\|\|$/;
-    const populatedUris = uris.filter((item: CipherUri) => !legacyEmpty.test(item.uri) ||
-      !legacyEmpty.test(item.uriChecksum));
+    const populatedUris = uris.filter((item: CipherUri | null | undefined) => item != null &&
+      (!legacyEmpty.test(item.uri) || !legacyEmpty.test(item.uriChecksum)));
     return await Promise.all(
       populatedUris.map(async (item: CipherUri): Promise<CipherUri> => {
         return {
@@ -333,7 +350,12 @@ export class CipherDetailViewModel {
       const accessRevision = VaultOrganizationRepository.accessRevision();
       await this.verifyEditAccess(cipher);
       // 构建加密的密码项
-      const encryptedCipher = await this.buildEncryptedCipher(cipher);
+      let encryptedCipher: Cipher;
+      try {
+        encryptedCipher = await this.buildEncryptedCipher(cipher);
+      } catch (error) {
+        throw new CipherSaveError('cipher_save_encryption_failed', error as Object);
+      }
       await this.verifyEditAccess(cipher);
       // 调用 API 更新
       stage = 'remote';
@@ -345,10 +367,14 @@ export class CipherDetailViewModel {
       }
       // 本地数据库只接收加密对象，当前界面继续保留原明文对象
       const cipherForDatabase = this.buildUpdatedEncryptedCipher(encryptedCipher, updatedCipher);
-      await DatabaseUtil.getInstance().updateCipherToDatabase(cipherForDatabase);
-      if (cipherForDatabase.organizationId) {
-        await DatabaseUtil.getInstance().updateData(DBTableName.CIPHER_ACCESS, cipher.id,
-          VaultOrganizationRepository.accessValues(cipherForDatabase));
+      try {
+        await DatabaseUtil.getInstance().updateCipherToDatabase(cipherForDatabase);
+        if (cipherForDatabase.organizationId) {
+          await DatabaseUtil.getInstance().updateData(DBTableName.CIPHER_ACCESS, cipher.id,
+            VaultOrganizationRepository.accessValues(cipherForDatabase));
+        }
+      } catch (error) {
+        throw new CipherSaveError('cipher_save_local_persistence_failed', error as Object);
       }
       this.applyUpdatedCipherMetadata(cipher, cipherForDatabase);
       this.reportMutationResult('edit', 'complete', DfxErrorCategory.NONE);
@@ -416,6 +442,7 @@ export class CipherDetailViewModel {
 
     return {
       id: updatedCipher.id || encryptedCipher.id,
+      data: updatedCipher.data || encryptedCipher.data || null,
       type: updatedCipher.type || encryptedCipher.type,
       name: updatedCipher.name || encryptedCipher.name,
       favorite: updatedCipher.favorite === undefined ? encryptedCipher.favorite : updatedCipher.favorite,
@@ -455,6 +482,11 @@ export class CipherDetailViewModel {
   }
 
   private applyUpdatedCipherMetadata(cipher: Cipher, updatedCipher: Cipher): void {
+    cipher.data = updatedCipher.data;
+    if (updatedCipher.data) {
+      cipher.key = updatedCipher.key;
+      cipher.attachments = updatedCipher.attachments;
+    }
     cipher.lastKnownRevisionDate = updatedCipher.revisionDate;
     cipher.revisionDate = updatedCipher.revisionDate;
     if (updatedCipher.creationDate) {
@@ -488,6 +520,12 @@ export class CipherDetailViewModel {
   private async buildEncryptedCipher(cipher: Cipher): Promise<Cipher> {
     // 参数 cipher 是界面编辑后的明文；返回值才允许发送到服务端或写入数据库
     const baseKey = await VaultOrganizationRepository.baseKey(cipher, this.symmetricKey);
+    if (!cipher.organizationId && VaultCredentialKey.shouldWriteCipherBlob(baseKey)) {
+      return BitwardenCipherBlob.seal(cipher, baseKey);
+    }
+    if (cipher.data) {
+      throw new Error('Unsupported cipher account state');
+    }
     this.cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
     // 加密名称和备注
     const encName = await CryptoUtil.encryptField(cipher.name, this.cipherKey);

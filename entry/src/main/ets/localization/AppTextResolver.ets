@@ -77,6 +77,32 @@ export class AppTextResolver {
         return $r('app.string.login_error_two_factor_unsupported');
       case AppTextKey.PASSKEY_FAILED:
         return $r('app.string.login_error_passkey_failed');
+      case AppTextKey.SECURITY_KEY_NO_DEVICE:
+        return $r('app.string.login_error_security_key_no_device');
+      case AppTextKey.SECURITY_KEY_USB_DENIED:
+        return $r('app.string.login_error_security_key_usb_denied');
+      case AppTextKey.SECURITY_KEY_CANCELLED:
+        return $r('app.string.login_error_security_key_cancelled');
+      case AppTextKey.SECURITY_KEY_TIMEOUT:
+        return $r('app.string.login_error_security_key_timeout');
+      case AppTextKey.SECURITY_KEY_NO_CREDENTIAL:
+        return $r('app.string.login_error_security_key_no_credential');
+      case AppTextKey.SECURITY_KEY_PIN_UNSUPPORTED:
+        return $r('app.string.login_error_security_key_pin_unsupported');
+      case AppTextKey.SECURITY_KEY_NFC_WAITING:
+        return $r('app.string.login_security_key_nfc_waiting');
+      case AppTextKey.SECURITY_KEY_NFC_IO:
+        return $r('app.string.login_error_security_key_nfc_io');
+      case AppTextKey.SECURITY_KEY_NFC_LOST:
+        return $r('app.string.login_error_security_key_nfc_lost');
+      case AppTextKey.SECURITY_KEY_NFC_DISABLED:
+        return $r('app.string.login_error_security_key_nfc_disabled');
+      case AppTextKey.SECURITY_KEY_NFC_PERMISSION:
+        return $r('app.string.login_error_security_key_nfc_permission');
+      case AppTextKey.SECURITY_KEY_NFC_OPTION:
+        return $r('app.string.login_security_key_nfc_option');
+      case AppTextKey.SECURITY_KEY_USB_OPTION:
+        return $r('app.string.login_security_key_usb_option');
       case AppTextKey.VERIFICATION_REQUIRED:
         return $r('app.string.login_error_verification_required');
       case AppTextKey.CODE_REQUIRED:

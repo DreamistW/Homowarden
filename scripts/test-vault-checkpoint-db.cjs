@@ -16,7 +16,11 @@ function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   let inTransaction = false;
   // 预置一个旧版数据库，确保 createTable 能升级且保留已有数据。
-  sqlite.exec('CREATE TABLE ciphers (id TEXT PRIMARY KEY, type INTEGER NOT NULL, name TEXT NOT NULL)');
+  sqlite.exec(`CREATE TABLE ciphers (
+    id TEXT PRIMARY KEY, type INTEGER NOT NULL, name TEXT NOT NULL, favorite INTEGER DEFAULT 0,
+    edit INTEGER DEFAULT 1, folder_id TEXT, organization_id TEXT, creation_date TEXT, revision_date TEXT,
+    deleted_date TEXT, notes TEXT, reprompt INTEGER DEFAULT 0
+  )`);
   sqlite.exec("INSERT INTO ciphers (id, type, name) VALUES ('legacy-cipher', 1, 'preserved')");
   sqlite.exec(`CREATE TABLE vault_sync_metadata (
     id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, last_successful_sync_at INTEGER NOT NULL)`);
@@ -32,6 +36,16 @@ function fixture() {
   const store = {
     executeSql(sql, callback) {
       try { sqlite.exec(sql); callback(null); } catch (error) { callback(error); }
+    },
+    async querySql(sql) {
+      const rows = sqlite.prepare(sql).all();
+      let index = -1;
+      return {
+        goToNextRow() { index++; return index < rows.length; },
+        getColumnIndex(name) { return Object.keys(rows[0]).indexOf(name); },
+        getString(column) { return Object.values(rows[index])[column]; },
+        close() {}
+      };
     },
     beginTransaction() { sqlite.exec('BEGIN'); inTransaction = true; },
     commit() { if (inTransaction) { sqlite.exec('COMMIT'); inTransaction = false; } },
@@ -110,9 +124,32 @@ test('旧库通过 IF NOT EXISTS 升级，新增表和触发器且保留旧行',
   await f.database.createTable();
   assert.deepEqual({ ...f.sqlite.prepare("SELECT name FROM ciphers WHERE id = 'legacy-cipher'").get() },
     { name: 'preserved' });
+  assert.deepEqual({ ...f.sqlite.prepare("SELECT opaque_data, opaque_attachments FROM ciphers").get() },
+    { opaque_data: null, opaque_attachments: null });
+  assert.deepEqual({ ...f.sqlite.prepare("SELECT archived_date FROM ciphers WHERE id = 'legacy-cipher'").get() },
+    { archived_date: null });
   assert.ok(f.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'vault_sync_checkpoint'").get());
   assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_checkpoint_invalidate_%'").get().n,
     36);
+});
+
+test('个人密码项归档日期升级后可保存和清除', async () => {
+  const f = fixture();
+  await f.database.createTable();
+  const cipher = {
+    id: 'legacy-cipher', type: 1, name: 'preserved', data: null, attachments: null,
+    favorite: false, edit: true, folderId: null, organizationId: null, creationDate: '',
+    revisionDate: '2027-01-01T00:00:00Z', lastKnownRevisionDate: '2027-01-01T00:00:00Z',
+    deletedDate: null, archivedDate: '2027-01-02T00:00:00Z', notes: '', reprompt: 0,
+    key: null, encryptedFor: null, login: null, card: null, identity: null, secureNote: null, fields: []
+  };
+  await f.database.updateCipherToDatabase(cipher);
+  assert.equal(f.sqlite.prepare("SELECT archived_date FROM ciphers WHERE id = 'legacy-cipher'").get().archived_date,
+    cipher.archivedDate);
+  cipher.archivedDate = null;
+  await f.database.updateCipherToDatabase(cipher);
+  assert.equal(f.sqlite.prepare("SELECT archived_date FROM ciphers WHERE id = 'legacy-cipher'").get().archived_date,
+    null);
 });
 
 test('密文检查点只在事务内替换，回滚恢复旧值，清库会删除检查点', async () => {

@@ -9,6 +9,7 @@ import { ACCESS_TOKEN_KEY, DEVICE_LOGIN_USER_KEY, EMAIL_KEY, MASTER_KEY, USER_KE
 import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { BitwardenCose } from '../utils/BitwardenCose';
 
 /** 当前会话内供用户核对和处理的设备登录请求。 */
 export interface DeviceLoginRequest {
@@ -133,7 +134,7 @@ export class DeviceLoginRequestApi {
       DeviceLoginRequestApi.assertCurrent(session, isCurrent);
       DeviceLoginRequestApi.assertKeySnapshot(session);
       const keyBytes = new util.Base64Helper().decodeSync(userKey);
-      if (keyBytes.length !== 64) {
+      if (keyBytes.length !== 64 && !BitwardenCose.isUserKeyMaterial(keyBytes)) {
         keyBytes.fill(0);
         throw new Error('device_login_invalid_user_key');
       }

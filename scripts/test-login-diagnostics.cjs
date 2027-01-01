@@ -218,7 +218,10 @@ test('local login failures sanitize messages, omit raw JSON, retain safe codes a
       getMessage(error) { return error.message; }, getDiagnosticCodes() { return { numericCode: null, httpStatus: null }; }
     } }, '../localization/AppText': {}, '../model/LoginError': {}, '../utils/LoginErrorUtil': {
       LoginErrorUtil: { classify() { return 'login_failed'; } }
-    }, '../utils/LoginResponseUtil': {}
+    }, '../utils/LoginResponseUtil': {},
+    '../utils/BitwardenAccountCrypto': {},
+    // LoginViewModel imports V2 crypto helpers at module load; this test exercises logging only.
+    '@kit.CryptoArchitectureKit': { cryptoFramework: {} }
   };
   const load = loader(mocks);
   load('utils/SafeLogger').SafeLogger.setSink((_level, message) => logs.push(message));

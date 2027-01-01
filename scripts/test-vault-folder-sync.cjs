@@ -30,11 +30,14 @@ function fixture(nativeDecrypt = {}) {
   let response = { ciphers: [], folders: [] };
   let accountRevisionDate = 100;
   const counts = { requests: 0, decryptions: 0, cipherKeyDecryptions: 0, revisions: 0, deltas: 0,
-    fullReplacements: 0 };
+    fullReplacements: 0, detailRows: 0 };
   let commits = 0;
   const database = {
     async createTable() {},
-    async queryAllData(table) { return tables.get(table === 'cipher_logins' ? 'logins' : table) || []; },
+    async queryAllData(table) {
+      counts.detailRows++;
+      return tables.get(table === 'cipher_logins' ? 'logins' : table) || [];
+    },
     async queryAllRowsSync() { return []; },
     async beginTransaction() {
       backup = structuredClone([...tables]); oldMetadata = metadata.value; oldCheckpoint = checkpoint;
@@ -48,13 +51,16 @@ function fixture(nativeDecrypt = {}) {
     async insertData(table, row) { tables.get(table).push(row); },
     async saveCipherToDatabase(cipher) {
       tables.get('ciphers').push({ id: cipher.id, type: cipher.type, name: cipher.name,
+        opaque_data: cipher.data || null,
+        opaque_attachments: cipher.data && cipher.attachments ? JSON.stringify(cipher.attachments) : null,
         notes: cipher.notes, favorite: cipher.favorite ? 1 : 0, edit: cipher.edit === false ? 0 : 1,
         folder_id: cipher.folderId || null, organization_id: cipher.organizationId || null,
         creation_date: cipher.creationDate || '2026-01-01', revision_date: cipher.revisionDate || '2026-01-02',
         deleted_date: cipher.deletedDate || null, reprompt: cipher.reprompt || 0 });
       tables.get('cipher_keys').push({ cipher_id: cipher.id, encrypted_key: cipher.key, encrypted_for: null });
       if (cipher.login) tables.get('logins').push({ cipher_id: cipher.id,
-        username: cipher.login.username, password: cipher.login.password, totp: cipher.login.totp });
+        username: cipher.login.username, password: cipher.login.password, totp: cipher.login.totp,
+        uris: cipher.login.uris ? JSON.stringify(cipher.login.uris) : null });
     },
     // 与真实数据库的外层事务语义一致，只替换指定条目并保留其余行。
     async applyCipherDelta(upserts, removedIds, isCurrent) {
@@ -98,7 +104,6 @@ function fixture(nativeDecrypt = {}) {
     '@kit.AbilityKit': { bundleManager: { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
       getBundleInfoForSelfSync: () => ({ versionCode: 42 }) } },
     '@abner/datastore': { DataPreferences: { getInstance: () => ({ getSync: () => 2 }) } },
-    '@nzy/logger': { Logger: { info(message) { logs.push(String(message)); }, error(message) { logs.push(String(message)); } } },
     '../network/CipherApi': {
       async getAllCiphers() { counts.requests++; return typeof response === 'function' ? await response() : response; },
       async getAccountRevisionDate() { counts.revisions++; return accountRevisionDate; }
@@ -108,6 +113,13 @@ function fixture(nativeDecrypt = {}) {
       async decryptFields() { throw new Error('Native bridge unavailable in Node'); },
       ...nativeDecrypt
     } },
+    '../utils/BitwardenCipherBlob': { BitwardenCipherBlob: {
+      async open(cipher, key) {
+        counts.openedV2 = { data: cipher.data, key };
+        return { ...cipher, notes: 'opened v2 note', login: { username: 'opened-v2-user' } };
+      }
+    } },
+    '../dfx/DfxManager': { DfxManager: { report() {} } },
     '../utils/DatabaseUtil': { DatabaseUtil: { getInstance: () => database } },
     '../utils/CredentialStore': { CredentialStore: { sessionSync: () => session, querySync: () => '' } },
     '../utils/CryptoUtil': { CryptoUtil: {
@@ -145,6 +157,7 @@ function fixture(nativeDecrypt = {}) {
   mocks['./DatabaseUtil'] = mocks['../utils/DatabaseUtil'];
   mocks['./CryptoUtil'] = mocks['../utils/CryptoUtil'];
   mocks['./CredentialStore'] = mocks['../utils/CredentialStore'];
+  mocks['./AutoLockUtil'] = mocks['../utils/AutoLockUtil'];
   const cache = new Map();
   function load(name) {
     const filename = path.join(root, name + '.ets');
@@ -163,6 +176,7 @@ function fixture(nativeDecrypt = {}) {
       requireFake, module, module.exports);
     return module.exports;
   }
+  load('utils/SafeLogger').SafeLogger.setSink((_level, message) => logs.push(message));
   const vault = new (load('viewmodel/VaultViewModel').VaultViewModel)();
   return { vault, load, tables, metadata, session, logs, database, counts,
     setResponse(value) { response = value; },
@@ -495,6 +509,7 @@ test('导出补读的明文详情不会进入缓存，缓存条目也不会被�
   f.vault.constructor.beginSession();
   const input = personalCipher('cache-projection');
   input.login.totp = 'enc:synthetic-totp';
+  input.login.uris = [{ uri: 'enc:https://example.test', uriChecksum: 'enc:checksum' }];
   f.metadata.value = { owner: f.session.owner, lastSuccessfulSyncAt: 2000 };
   await f.database.saveCipherToDatabase(input);
   const exported = new f.vault.constructor();
@@ -521,12 +536,41 @@ test('导出补读的明文详情不会进入缓存，缓存条目也不会被�
   assert.equal(restoredItem.notes, null);
   assert.equal(restoredItem.login, null);
   assert.equal(restoredItem.hasTotp, true);
+  assert.equal(restoredItem.hasUrl, true);
   assert.equal(restoredItem.key, input.key);
   restoredItem.name = 'changed after restore';
   restoredItem.login = exportItem.login;
   assert.equal(await remounted.restoreCachedList(), true);
   assert.equal(remounted.allCiphers[0].name, input.id);
   assert.equal(remounted.allCiphers[0].login, null);
+});
+
+test('列表缓存 remount 保留 V2 密文与附件元数据，详情仍走 V2 解封', async () => {
+  const f = fixture();
+  f.vault.constructor.beginSession();
+  const v2 = { ...personalCipher('v2-cached'), data: 'v2:synthetic-ciphertext',
+    key: 'legacy-key-must-not-be-used',
+    attachments: [{ id: 'attachment-a', fileName: 'a.txt', key: 'attachment-key-a' }] };
+  f.setResponse({ ciphers: [v2], folders: [] });
+  assert.equal(await f.vault.loadCiphers(true, 'manual'), true);
+
+  const remounted = new f.vault.constructor();
+  assert.equal(await remounted.restoreCachedList(), true);
+  const cached = remounted.allCiphers[0];
+  assert.equal(cached.data, v2.data);
+  assert.notEqual(cached.attachments, v2.attachments);
+  assert.notEqual(cached.attachments[0], v2.attachments[0]);
+  assert.equal(cached.notes, null);
+  assert.equal(cached.login, null);
+
+  const beforeRows = f.counts.detailRows;
+  const details = new (f.load('viewmodel/CipherDetailViewModel').CipherDetailViewModel)();
+  details.symmetricKey = 'symmetric-key';
+  const opened = await details.getCipherDetail(cached);
+  assert.equal(f.counts.openedV2.data, v2.data);
+  assert.equal(f.counts.openedV2.key, 'symmetric-key');
+  assert.equal(opened.notes, 'opened v2 note');
+  assert.equal(f.counts.detailRows, beforeRows);
 });
 
 test('版本变化只解密增改项，删除缺失项并复用未变对象；revision null 仍拉取和比较', async () => {

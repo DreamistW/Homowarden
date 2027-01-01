@@ -35,6 +35,7 @@ function fixture({ pollResponses = [], pollErrors = [], postError } = {}) {
     padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha1' }, userKey).toString('base64');
   let responseIndex = 0;
   const imports = {
+    '../utils/BitwardenCose': { BitwardenCose: { isUserKeyMaterial() { return false; } } },
     '@kit.ArkTS': { util: { Base64Helper } },
     '@kit.CryptoArchitectureKit': { cryptoFramework: {
       CryptoMode: { DECRYPT_MODE: 1 },

@@ -4,7 +4,7 @@ import { LoginErrorUtil } from '../utils/LoginErrorUtil';
 import { ErrorMessageUtil } from '../utils/ErrorMessageUtil';
 
 /**
- * DFX 埋点 err 参数的唯一低基数枚举来源（共 22 个取值）。
+ * DFX 埋点 err 参数的唯一低基数枚举来源。
  * 登录、网络、vault 与 send 错误统一收敛到该表，禁止自由文本进入 err。
  */
 export enum DfxErrorCategory {
@@ -29,6 +29,8 @@ export enum DfxErrorCategory {
   DECRYPTION_PARTIAL = 'partial',
   CACHE_PARTIAL_UNVERIFIED = 'cache_partial_unverified',
   SNAPSHOT_UNREADABLE = 'snapshot_unreadable',
+  NFC_CONNECTION_LOST = 'nfc_connection_lost',
+  NFC_IO = 'nfc_io',
   CANCELLED = 'cancelled'
 }
 
@@ -146,6 +148,34 @@ export class DfxErrorClassifier {
       return DfxErrorClassifier.fromNetworkError(error, 0);
     }
     return DfxErrorClassifier.fromLoginCategory(LoginErrorUtil.classify(error));
+  }
+
+  /** NFC 本地传输失败按固定错误标识区分，其余按安全密钥错误类型归类。 */
+  static fromSecurityKeyKind(kind: string, transport: string = '', reason: string = ''): DfxErrorCategory {
+    if (transport === 'nfc') {
+      if (reason === 'security_key_nfc_connection_lost') {
+        return DfxErrorCategory.NFC_CONNECTION_LOST;
+      }
+      if (reason === 'security_key_nfc_io_failed') {
+        return DfxErrorCategory.NFC_IO;
+      }
+    }
+    switch (kind) {
+      case 'cancelled':
+        return DfxErrorCategory.CANCELLED;
+      case 'timeout':
+        return DfxErrorCategory.TIMEOUT;
+      case 'no_credential':
+        return DfxErrorCategory.AUTH_FAILED;
+      case 'usb_denied':
+        return DfxErrorCategory.ACCESS_RESTRICTED;
+      case 'pin_unsupported':
+        return DfxErrorCategory.VALIDATION_ERROR;
+      case 'no_device':
+      case 'failed':
+      default:
+        return DfxErrorCategory.OTHER;
+    }
   }
 
   /** 网络/平台错误 → timeout/dns/conn_refused/conn_reset/tls/no_response/rate_limited/server_error/other。 */

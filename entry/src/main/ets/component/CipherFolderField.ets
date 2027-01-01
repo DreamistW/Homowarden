@@ -67,27 +67,27 @@ export struct CipherFolderField {
     this.mounted = false;
   }
 
-  /** 两种表单布局共用同一文件夹控件和选择事件。 */
-  @Builder
-  private folderValue() {
-    if (this.editable) {
-      FolderPicker({ options: this.options, value: this.folderId, disabled: this.disabled, symmetricKey: this.symmetricKey,
-        allowFolderManagement: false,
-        onChange: (value: string) => this.onChange(value || null) })
-    } else {
-      Text(this.options.find((option: FolderOption) => option.value === this.folderId)?.text ??
-        $r('app.string.folder_unavailable')).fontSize(14).width('100%')
-        .copyOption(CopyOptions.LocalDevice)
-        .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-    }
+  /** 查看态按已加载选项解析当前文件夹名称，缺失时显示不可用。 */
+  private selectedFolderText(): ResourceStr {
+    return this.options.find((option: FolderOption) => option.value === this.folderId)?.text ??
+      $r('app.string.folder_unavailable');
   }
 
+  /** FolderPicker 必须直接放在 build 中，避免 @Builder 刷新时重建组件导致选择面板收起。 */
   build() {
     if (this.stackedLabel) {
       Column({ space: 4 }) {
         Text($r('app.string.folder_title')).fontSize(14)
           .fontColor($r('app.color.cipher_label_foreground'))
-        this.folderValue()
+        if (this.editable) {
+          FolderPicker({ options: this.options, value: this.folderId, disabled: this.disabled,
+            symmetricKey: this.symmetricKey, allowFolderManagement: false,
+            onChange: (value: string) => this.onChange(value || null) })
+        } else {
+          Text(this.selectedFolderText()).fontSize(14).width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+            .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+        }
       }.alignItems(HorizontalAlign.Start).width('100%')
         .padding({ top: this.editable ? 8 : CIPHER_DETAIL_VIEW_ROW_PADDING,
           bottom: this.editable ? 8 : this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_PADDING })
@@ -100,16 +100,26 @@ export struct CipherFolderField {
           // 编辑态占位容器占满标签右侧区域，内部选择器限制宽度并靠右显示。
           Row() {
             Row() {
-              this.folderValue()
+              FolderPicker({ options: this.options, value: this.folderId, disabled: this.disabled,
+                symmetricKey: this.symmetricKey, allowFolderManagement: false,
+                onChange: (value: string) => this.onChange(value || null) })
             }
             .width('100%')
             .constraintSize({ maxWidth: CIPHER_DETAIL_EDIT_CONTROL_WIDTH_EN })
           }
           .layoutWeight(1)
           .justifyContent(FlexAlign.End)
+        } else if (this.editable) {
+          Column() {
+            FolderPicker({ options: this.options, value: this.folderId, disabled: this.disabled,
+              symmetricKey: this.symmetricKey, allowFolderManagement: false,
+              onChange: (value: string) => this.onChange(value || null) })
+          }.layoutWeight(1)
         } else {
           Column() {
-            this.folderValue()
+            Text(this.selectedFolderText()).fontSize(14).width('100%')
+              .copyOption(CopyOptions.LocalDevice)
+              .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
           }.layoutWeight(1)
         }
       }.width('100%').constraintSize({ minHeight: this.editable || this.lastInSection ? 0 : CIPHER_DETAIL_VIEW_ROW_HEIGHT })

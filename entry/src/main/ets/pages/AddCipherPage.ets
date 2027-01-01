@@ -859,13 +859,14 @@ export struct AddCipherPage {
         this.pathInfos.replacePath({ name: EntryRouter.CipherDetailPage, param: params }, !this.isSplitView);
       } else if (this.viewModel.errorMessage && this.viewModel.errorMessage.length > 0) {
         if (this.viewModel.submitError) {
-          AppErrorDialog.showError(this.getUIContext(), this.viewModel.submitError, $r('app.string.error_save_failed'));
+          AppErrorDialog.showCipherSaveError(this.getUIContext(), this.viewModel.submitError,
+            $r('app.string.cipher_save_failed'));
         } else {
           AppErrorDialog.show(this.getUIContext(), $r('app.string.cipher_name_required'));
         }
       }
     } catch (error) {
-      AppErrorDialog.showError(this.getUIContext(), error as Error, $r('app.string.error_save_failed'));
+      AppErrorDialog.showCipherSaveError(this.getUIContext(), error as Object, $r('app.string.cipher_save_failed'));
     } finally {
       this.isSubmitting = false;
     }

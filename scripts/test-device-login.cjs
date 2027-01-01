@@ -72,6 +72,7 @@ function createFixture({ rows = [], readKey = async () => userKey.toString('base
   const credential = { owner: 'test-account', values: { token: 'test-token', email: 'tester@example.test' } };
   const { DeviceLoginRequestApi } = loadEts('network/DeviceLoginRequestApi.ets', {
     ...cryptographyImports,
+    '../utils/BitwardenCose': { BitwardenCose: { isUserKeyMaterial() { return false; } } },
     './HttpClient': { createHttpClient(url) {
       assert.equal(url, 'https://vault.example.test/api');
       return { async get(endpoint, config) {

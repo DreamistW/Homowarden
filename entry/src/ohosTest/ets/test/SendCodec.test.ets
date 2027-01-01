@@ -1,6 +1,7 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { util } from '@kit.ArkTS';
 import { CryptoUtil } from '../../../main/ets/utils/CryptoUtil';
+import { BitwardenCose, BitwardenCoseKey } from '../../../main/ets/utils/BitwardenCose';
 import { SendCodec } from '../../../main/ets/utils/SendCodec';
 
 // Bitwarden SDK 的公开 send.rs::test_decrypt 向量，用于验证跨实现兼容性。
@@ -10,6 +11,9 @@ const SDK_WRAPPED_SEED = '2.KLv/j0V4Ebs0dwyPdtt4vw==|jcrFuNYN1Qb3onBlwvtxUV/Kpdn
 const SDK_CIPHERTEXT = '2.2VPyLzk1tMLug0X3x7RkaQ==|mrMt9vbZsCJhJIj4eebKyg==|' +
   'aZ7JeyndytEMR1+uEBupEvaZuUE69D/ejhfdJL8oKq0=';
 const SDK_LINK_KEY = 'Pgui0FK85cNhBGWHAlBHBw';
+const V2_USER_KEY = BitwardenCose.encodeBase64(BitwardenCose.pad(BitwardenCose.encodeKey(
+  new BitwardenCoseKey(BitwardenCose.XAES_GCM, new Uint8Array(16).fill(19),
+    new Uint8Array(32).fill(73))), 65));
 
 /** 翻转认证标签中的一个字符，保留可解析的密文格式。 */
 function tamperMac(value: string): string {
@@ -81,6 +85,84 @@ export default function sendCodecTest(): void {
       } finally {
         seed.fill(0);
       }
+    });
+
+    it('roundTripsV2SendSeedAndBody', 0, async () => {
+      const seed = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255]);
+      const wrapped = await SendCodec.wrapSeed(seed, V2_USER_KEY);
+      try {
+        expect(wrapped.startsWith('7.')).assertTrue();
+        const recovered = await SendCodec.unwrapSeed(wrapped, V2_USER_KEY);
+        try {
+          expect(SendCodec.encodeUrlKey(recovered)).assertEqual(SendCodec.encodeUrlKey(seed));
+          const sendKey = await SendCodec.deriveKey(recovered);
+          const body = await CryptoUtil.encryptField('V2 Send readable text', sendKey);
+          expect(await CryptoUtil.decryptField(body, sendKey)).assertEqual('V2 Send readable text');
+        } finally {
+          recovered.fill(0);
+        }
+      } finally {
+        seed.fill(0);
+      }
+    });
+
+    it('rejectsWrongV2ContentTypeAndKeyType', 0, async () => {
+      const seed = new Uint8Array(16).fill(31);
+      const coseKey = BitwardenCose.userKey(V2_USER_KEY);
+      let rejectedType = false;
+      try {
+        const wrongType = await BitwardenCose.sealString(seed, coseKey, 1);
+        try {
+          await SendCodec.unwrapSeed(wrongType, V2_USER_KEY);
+        } catch (_) {
+          rejectedType = true;
+        }
+      } finally {
+        coseKey.secret.fill(0);
+      }
+      expect(rejectedType).assertTrue();
+
+      let rejectedV1Key = false;
+      try {
+        await SendCodec.unwrapSeed(await SendCodec.wrapSeed(seed, SDK_USER_KEY), V2_USER_KEY);
+      } catch (_) {
+        rejectedV1Key = true;
+      }
+      expect(rejectedV1Key).assertTrue();
+      let rejectedLength = false;
+      try {
+        await SendCodec.wrapSeed(new Uint8Array(15), V2_USER_KEY);
+      } catch (_) {
+        rejectedLength = true;
+      }
+      expect(rejectedLength).assertTrue();
+      const badLengthKey = BitwardenCose.userKey(V2_USER_KEY);
+      let badLength = '';
+      try {
+        badLength = await BitwardenCose.sealString(new Uint8Array(17).fill(8), badLengthKey, 42);
+      } finally {
+        badLengthKey.secret.fill(0);
+      }
+      let rejectedOpenedLength = false;
+      try {
+        await SendCodec.unwrapSeed(badLength, V2_USER_KEY);
+      } catch (_) {
+        rejectedOpenedLength = true;
+      }
+      expect(rejectedOpenedLength).assertTrue();
+      const v2Wrapped = await SendCodec.wrapSeed(seed, V2_USER_KEY);
+      const tamperedBytes = BitwardenCose.decodeBase64(v2Wrapped.slice(2));
+      tamperedBytes[tamperedBytes.length - 1] ^= 1;
+      let rejectedTamper = false;
+      try {
+        await SendCodec.unwrapSeed(`7.${BitwardenCose.encodeBase64(tamperedBytes)}`, V2_USER_KEY);
+      } catch (_) {
+        rejectedTamper = true;
+      } finally {
+        tamperedBytes.fill(0);
+      }
+      expect(rejectedTamper).assertTrue();
+      seed.fill(0);
     });
 
     /** 按上游二进制布局拆包，用文本 EncString 验证跨块 MAC 与还原后的原始字节。 */

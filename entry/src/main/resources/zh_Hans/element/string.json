@@ -337,7 +337,7 @@
     },
     {
       "name": "login_passkey_prompt",
-      "value": "请使用系统通行密钥完成验证"
+      "value": "请插入 USB 安全密钥（如 YubiKey），点击继续后按提示触碰密钥"
     },
     {
       "name": "login_new_device_title",
@@ -353,7 +353,7 @@
     },
     {
       "name": "login_remember_me",
-      "value": "记住我"
+      "value": "记住此设备"
     },
     {
       "name": "login_send_email_code",
@@ -377,11 +377,11 @@
     },
     {
       "name": "login_code_sent",
-      "value": "重发请求已受理；若账号信息正确，请检查邮箱及垃圾邮件。"
+      "value": "验证码已发送，请查收"
     },
     {
       "name": "login_provider_passkey",
-      "value": "通行密钥"
+      "value": "安全密钥"
     },
     {
       "name": "login_provider_email",
@@ -417,7 +417,7 @@
     },
     {
       "name": "login_error_passkey_failed",
-      "value": "通行密钥验证失败，请改用验证码或重试"
+      "value": "安全密钥验证失败，请重试或改用其他验证方式"
     },
     {
       "name": "login_error_verification_required",
@@ -1612,6 +1612,37 @@
     {"name":"send_enable","value":"启用"},
     {"name":"send_copy_link","value":"复制链接"},
     {"name":"send_share_link","value":"分享链接"},
-    {"name":"send_link_copied","value":"链接已复制"}
+    {"name":"send_link_copied","value":"链接已复制"},
+    {"name":"login_master_password","value":"主密码"},
+    {"name":"login_show_password","value":"显示或隐藏密码"},
+    {"name":"login_provider_label","value":"验证方式"},
+    {"name":"login_connection_type","value":"连接方式"},
+    {"name":"login_email_code_prompt","value":"请输入发送到邮箱的验证码"},
+    {"name":"login_continue","value":"继续"},
+    {"name":"login_verification_cancel","value":"取消验证"},
+    {"name":"login_security_key_waiting","value":"请触碰正在闪烁的安全密钥…"},
+    {"name":"login_security_key_usb_checking","value":"正在检查 USB 安全密钥…"},
+    {"name":"login_error_security_key_no_device","value":"未检测到支持的安全密钥，请插入支持 FIDO2 的 USB 安全密钥后重试"},
+    {"name":"login_error_security_key_usb_denied","value":"未获得 USB 设备访问权限，请允许访问安全密钥后重试"},
+    {"name":"login_error_security_key_cancelled","value":"已取消安全密钥验证"},
+    {"name":"login_error_security_key_timeout","value":"等待安全密钥操作超时，请在密钥闪烁时触碰后重试"},
+    {"name":"login_error_security_key_no_credential","value":"该安全密钥中没有此账号的凭据，请更换密钥后重试"},
+    {"name":"login_error_security_key_pin_unsupported","value":"该安全密钥要求 PIN 或用户验证，当前版本暂不支持"},
+    {"name":"login_security_key_nfc_prepare","value":"请准备好安全密钥，点击继续后将安全密钥贴近手机背面"},
+    {"name":"login_security_key_nfc_waiting","value":"请将安全密钥贴近手机背面..."},
+    {"name":"login_error_security_key_nfc_io","value":"NFC 通信失败，请将安全密钥贴紧手机 NFC 感应区，保持不动并重试"},
+    {"name":"login_error_security_key_nfc_lost","value":"安全密钥连接已断开，请重新将手机贴近安全密钥并保持贴合后重试"},
+    {"name":"login_error_security_key_nfc_disabled","value":"NFC 已关闭，请在系统设置中开启 NFC 后重试"},
+    {"name":"login_error_security_key_nfc_permission","value":"未获得 NFC 访问权限，请允许访问 NFC 后重试"},
+    {"name":"login_security_key_nfc_option","value":"NFC"},
+    {"name":"login_security_key_usb_option","value":"USB"},
+    {"name":"cipher_save_local_failed","value":"服务器可能已保存此条目，但本地副本未能更新。请先同步密码库确认保存结果，再决定是否重试。"},
+    {"name":"cipher_save_failed","value":"保存密码项失败"},
+    {"name":"cipher_save_encryption_failed","value":"无法加密此条目。请确认密码库已解锁，然后重试。"},
+    {"name":"cipher_save_cache_unavailable","value":"密码库访问数据暂不可用。请先同步密码库，再重试保存。"},
+    {"name":"cipher_save_permission_denied","value":"你没有修改此条目的权限。"},
+    {"name":"cipher_save_item_unavailable","value":"此条目已不可用。请同步密码库以刷新条目。"},
+    {"name":"cipher_save_snapshot_expired","value":"此密码项已有更新。请先同步密码库，然后重新打开此条目再编辑。"},
+    {"name":"cipher_save_unknown","value":"无法保存此条目。请保留当前修改后重试。"}
   ]
 }

@@ -44,6 +44,12 @@ interface TransportErrorDetails {
   data?: Object | string | null;
 }
 
+enum ErrorDisplayMode {
+  GENERAL,
+  LOGIN,
+  CIPHER_SAVE
+}
+
 /** 供诊断汇总使用的整数错误码和 HTTP 状态码。 */
 export interface ErrorDiagnosticCodes {
   numericCode: number | null;
@@ -171,17 +177,60 @@ export class ErrorMessageUtil {
   /** 操作说明、可读原因和诊断码共用一个出口，前台和后台都保留原始异常。 */
   static getDisplayMessage(uiContext: UIContext, error: Object | string | null | undefined,
     fallback: ResourceStr): string {
-    return ErrorMessageUtil.formatDisplayMessage(uiContext, error, fallback, false);
+    return ErrorMessageUtil.formatDisplayMessage(uiContext, error, fallback, ErrorDisplayMode.GENERAL);
   }
 
   /** 登录界面只显示本地化主文案和原因建议，不输出服务端或系统诊断内容。 */
   static getLoginDisplayMessage(uiContext: UIContext, error: Object | string | null | undefined,
     fallback: ResourceStr): string {
-    return ErrorMessageUtil.formatDisplayMessage(uiContext, error, fallback, true);
+    return ErrorMessageUtil.formatDisplayMessage(uiContext, error, fallback, ErrorDisplayMode.LOGIN);
+  }
+
+  /** 密码项保存先匹配业务原因，只展示本地化文案。 */
+  static getCipherSaveDisplayMessage(uiContext: UIContext, error: Object | string | null | undefined,
+    fallback: ResourceStr): string {
+    const resolve = (value: ResourceStr): string => typeof value === 'string' ? value :
+      uiContext.getHostContext()?.resourceManager.getStringSync(value.id) ?? '';
+    const primary = resolve(fallback);
+    if (error === null || error === undefined) { return primary; }
+    const normalized = ErrorMessageUtil.normalize(error);
+    const message = (normalized.message ?? '').trim().toLowerCase();
+    const diagnostics = ErrorMessageUtil.getDiagnosticCodes(error as Object);
+    const status = diagnostics.httpStatus;
+    const responseText = ErrorMessageUtil.getResponseDataMessage(normalized.response?.data).toLowerCase();
+    const text = `${message} ${responseText}`;
+    let reason = '';
+    if (message === 'cipher_save_local_persistence_failed') {
+      reason = resolve($r('app.string.cipher_save_local_failed'));
+    } else if (message === 'cipher_save_encryption_failed' || message === 'cipher_not_decrypted' ||
+      message === 'vault_decryption_failed') {
+      reason = resolve($r('app.string.cipher_save_encryption_failed'));
+    } else if (message === 'vault_cache_unavailable') {
+      reason = resolve($r('app.string.cipher_save_cache_unavailable'));
+    } else if (message === 'auth_session_expired' || message === 'login required: missing refresh token' ||
+      message === 'credential session changed' || message === 'transfer_session_expired' || status === 401) {
+      reason = resolve($r('app.string.error_auth_expired'));
+    } else if (message === 'cipher_action_not_allowed' || status === 403) {
+      reason = resolve($r('app.string.cipher_save_permission_denied'));
+    } else if (status === 404) {
+      reason = resolve($r('app.string.cipher_save_item_unavailable'));
+    } else if (/the cipher you are updating is out of date|the client copy of this cipher is out of date/.test(text) ||
+      status === 409 || status === 412) {
+      reason = resolve($r('app.string.cipher_save_snapshot_expired'));
+    } else if (status === 400 || status === 422) {
+      reason = resolve($r('app.string.error_input_invalid'));
+    } else if (status === 429) {
+      reason = resolve($r('app.string.login_error_rate_limited'));
+    } else if (status !== null && status >= 500) {
+      reason = resolve($r('app.string.error_server_unavailable'));
+    } else {
+      return ErrorMessageUtil.formatDisplayMessage(uiContext, error, fallback, ErrorDisplayMode.CIPHER_SAVE);
+    }
+    return reason && reason !== primary ? primary + '\n\n' + resolve($r('app.string.error_reason_prefix')) + ': ' + reason : primary;
   }
 
   private static formatDisplayMessage(uiContext: UIContext, error: Object | string | null | undefined,
-    fallback: ResourceStr, loginOnly: boolean): string {
+    fallback: ResourceStr, mode: ErrorDisplayMode): string {
     const resolve = (value: ResourceStr): string => typeof value === 'string' ? value :
       uiContext.getHostContext()?.resourceManager.getStringSync(value.id) ?? '';
     const parts: string[] = [resolve(fallback)];
@@ -196,7 +245,6 @@ export class ErrorMessageUtil {
     const code = String(platformCode ?? normalized.code ?? '');
     const hasHttpStatus = diagnostics.httpStatus !== null;
     const message = (normalized.message ?? '').toLowerCase();
-    const key = LoginErrorUtil.classify(normalized as LoginRequestError);
     const transportDiagnostic = ErrorMessageUtil.getTransportDiagnostic(error);
     const networkFailureCodes = ['2300001', '2300003', '2300006', '2300007', '2300008', '2300016',
       '2300018', '2300028', '2300035', '2300047', '2300052', '2300055', '2300056', '2300060', '2300997',
@@ -255,14 +303,19 @@ export class ErrorMessageUtil {
       reason = resolve($r('app.string.error_http_redirect'));
     } else if (!hasHttpStatus && (code === '2300035' || code === '2300060')) {
       reason = resolve($r('app.string.error_tls'));
-    } else if (key !== AppTextKey.LOGIN_FAILED && (key !== AppTextKey.NETWORK_ERROR ||
-      ErrorMessageUtil.isRequestFailure(error as Object) || normalized.response || /network/.test(message))) {
-      reason = resolve(AppTextResolver.resource(new AppText(key)));
+    } else if (mode === ErrorDisplayMode.CIPHER_SAVE) {
+      reason = resolve(isNetworkFailure ? $r('app.string.error_network') : $r('app.string.cipher_save_unknown'));
+    } else {
+      const key = LoginErrorUtil.classify(normalized as LoginRequestError);
+      if (key !== AppTextKey.LOGIN_FAILED && (key !== AppTextKey.NETWORK_ERROR ||
+        ErrorMessageUtil.isRequestFailure(error as Object) || normalized.response || /network/.test(message))) {
+        reason = resolve(AppTextResolver.resource(new AppText(key)));
+      }
     }
     if (reason && reason !== parts[0]) {
       parts.push(resolve($r('app.string.error_reason_prefix')) + ': ' + reason);
     }
-    if (loginOnly) {
+    if (mode !== ErrorDisplayMode.GENERAL) {
       return parts.filter((value: string) => value.length > 0).join('\n\n');
     }
     const originalDetail = ErrorMessageUtil.getUserMessage(error, '');

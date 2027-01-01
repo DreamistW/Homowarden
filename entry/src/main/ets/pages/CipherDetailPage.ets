@@ -538,7 +538,7 @@ export struct CipherDetailPage {
       this.changeEditMode(false);
       AppToast.show(this.getUIContext(), $r('app.string.common_success'));
     } catch (error) {
-      AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.error_save_failed'));
+      AppErrorDialog.showCipherSaveError(this.getUIContext(), error, $r('app.string.cipher_save_failed'));
     } finally {
       this.isSaving = false;
     }

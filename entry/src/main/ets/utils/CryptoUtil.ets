@@ -5,6 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { KdfParameters } from '../model/Prelogin';
 import { DfxManager } from '../dfx/DfxManager';
 import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
+import { BitwardenCose } from './BitwardenCose';
 
 /**
  * 加密工具类
@@ -267,7 +268,14 @@ export class CryptoUtil {
     if (cipherText == null || cipherText === '') {
       return '';
     }
+    // COSE 文本依赖已验证的类型化密钥与受保护内容类型。
+    if (cipherText.startsWith('7.')) {
+      const key = BitwardenCose.userKey(symKey);
+      const padded = await BitwardenCose.openString(cipherText, key, BitwardenCose.TEXT_CONTENT);
+      return new util.TextDecoder().decodeToString(BitwardenCose.unpad(padded));
+    }
     const keyBytes = new util.Base64Helper().decodeSync(symKey);
+    CryptoUtil.requireLegacyKey(keyBytes);
     // MAC验证
     const macKeyBytes = keyBytes.slice(32);
     try {
@@ -287,22 +295,40 @@ export class CryptoUtil {
     if (!cipherKey) {
       return symKey;
     }
+    if (cipherKey.startsWith('7.')) {
+      return BitwardenCose.unwrapItemKey(cipherKey, BitwardenCose.userKey(symKey));
+    }
     const keyBytes = new util.Base64Helper().decodeSync(symKey);
+    CryptoUtil.requireLegacyKey(keyBytes);
     const macResult = await CryptoUtil.verifyHMAC(cipherKey, keyBytes.slice(32));
     if (!macResult) {
       throw new Error('Cipher key MAC verification failed');
     }
     const decryptedKey = await CryptoUtil.decryptAESCBC(cipherKey, keyBytes.slice(0, 32));
-    if (!decryptedKey || new util.Base64Helper().decodeSync(decryptedKey).length !== 64) {
+    if (!decryptedKey) {
       throw new Error('Invalid cipher key length');
+    }
+    if (new util.Base64Helper().decodeSync(decryptedKey).length !== 64) {
+      // 旧式包裹也能携带经过 MAC 验证的 COSE 密钥。
+      BitwardenCose.userKey(decryptedKey);
     }
     return decryptedKey;
   }
 
   /** 验证主密钥包裹的用户密钥；完整校验 MAC 与解密长度后才允许保存登录状态。 */
   static async decryptUserKey(encryptedUserKey: string, masterKey: string): Promise<string> {
+    const userKeyBytes = await CryptoUtil.decryptUserKeyBytes(encryptedUserKey, masterKey);
+    if (userKeyBytes.length !== 64) {
+      userKeyBytes.fill(0);
+      throw new Error('Unsupported user key length');
+    }
+    return new util.Base64Helper().encodeToStringSync(userKeyBytes);
+  }
+
+  /** Authenticates a type-2 master-key envelope and returns its raw plaintext bytes. */
+  static async decryptUserKeyBytes(encryptedUserKey: string, masterKey: string): Promise<Uint8Array> {
     const masterKeyBytes = new util.Base64Helper().decodeSync(masterKey);
-    if (masterKeyBytes.length !== 32 || !encryptedUserKey.startsWith('2.')) {
+    if (masterKeyBytes.length !== 32 || !/^2\.[^|]+\|[^|]+\|[^|]+$/.test(encryptedUserKey)) {
       throw new Error('Unsupported user key format');
     }
     const encKey = await CryptoUtil.deriveKeyHKDF(masterKeyBytes, 'enc');
@@ -312,10 +338,8 @@ export class CryptoUtil {
       throw new Error('User key MAC verification failed');
     }
     const userKey = await CryptoUtil.decryptAESCBC(encryptedUserKey, helper.decodeSync(encKey));
-    if (!userKey || helper.decodeSync(userKey).length !== 64) {
-      throw new Error('Unsupported user key length');
-    }
-    return userKey;
+    if (!userKey) throw new Error('Unsupported user key length');
+    return helper.decodeSync(userKey);
   }
 
   // Base64字符串解码
@@ -397,11 +421,18 @@ export class CryptoUtil {
     if (plainText.length === 0) {
       return '';
     }
+    const keyBytes = new util.Base64Helper().decodeSync(key);
+    if (keyBytes.length !== 64) {
+      const coseKey = BitwardenCose.userKey(key);
+      const plain = new util.TextEncoder().encodeInto(plainText);
+      const padded = BitwardenCose.pad(plain, 32 * (Math.floor(plain.length / 32) + 1));
+      return BitwardenCose.sealString(padded, coseKey, BitwardenCose.TEXT_CONTENT);
+    }
     try {
       // 生成随机IV
       const iv = await CryptoUtil.generateRandom(16);
       // 转换密钥
-      const keyBytes = new util.Base64Helper().decodeSync(key);
+      CryptoUtil.requireLegacyKey(keyBytes);
       const encKey = keyBytes.slice(0, 32);
       const macKey = keyBytes.slice(32);
       // 执行加密
@@ -432,5 +463,10 @@ export class CryptoUtil {
     let mdResult = await md.digest();
     // Bitwarden URI 校验和是 SHA-256 摘要字节的 Base64。
     return new util.Base64Helper().encodeToStringSync(mdResult.data);
+  }
+
+  /** V1 field/cipher-key paths split a composite 64-byte CBC-HMAC key. */
+  private static requireLegacyKey(keyBytes: Uint8Array): void {
+    if (keyBytes.length !== 64) throw new Error('V1 operation requires a 64-byte user key');
   }
 }

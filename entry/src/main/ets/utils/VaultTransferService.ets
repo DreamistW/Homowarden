@@ -13,6 +13,7 @@ import { VaultCredentialKey } from './VaultCredentialKey';
 import { CredentialStore } from './CredentialStore';
 import { VaultChangeNotifier } from './VaultChangeNotifier';
 import { VaultImportPreview, VaultTransferCodec, VaultTransferFormat } from './VaultTransferCodec';
+import { BitwardenCipherBlob } from './BitwardenCipherBlob';
 
 /** 单次操作绑定解锁会话；锁定、重新登录后不继续处理原会话的明文。 */
 export class VaultTransferService {
@@ -181,6 +182,9 @@ export class VaultTransferService {
 
   private async encryptCipher(source: Cipher, key: string): Promise<Cipher> {
     const cipher = VaultTransferCodec.normalize(source);
+    if (VaultCredentialKey.shouldWriteCipherBlob(key)) {
+      return BitwardenCipherBlob.seal(cipher, key);
+    }
     cipher.name = await this.encryptText(cipher.name, key);
     cipher.notes = await this.encryptOptionalText(cipher.notes, key);
     if (cipher.login) {

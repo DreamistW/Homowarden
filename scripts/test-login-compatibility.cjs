@@ -129,6 +129,15 @@ async function run() {
     [file('utils/DeviceUtil')]: { DeviceUtil: { getDeviceType: () => 0, getDeviceName: () => 'test',
       getDeviceInfo: async () => ({ deviceIdentifier: id }) } },
     [file('utils/CryptoUtil')]: { CryptoUtil: {} },
+    [file('utils/BitwardenAccountCrypto')]: { BitwardenAccountCrypto: {
+      async unwrapUserKey() { return { version: 1, serializedKey: approvedKey, algorithm: 0, keyId: '', securityVersion: 0 }; },
+      async verifyAccountKeys() { throw new Error('V2 account crypto is outside this legacy fixture'); }
+    } },
+    [file('utils/BitwardenCose')]: { BitwardenCose: {
+      XAES_GCM: -70010,
+      userKey() { throw new Error('V2 COSE is outside this legacy fixture'); },
+      encodeBase64(bytes) { return Buffer.from(bytes).toString('base64'); }
+    } },
     [file('utils/CredentialStore')]: { CredentialStore: {
       rememberedTwoFactorSync: () => '', ownerKey: () => '', ready: async () => {},
       replaceLogin: async (values, _owner, beforeWrite) => {
@@ -404,10 +413,25 @@ async function run() {
   assert.equal(activeCreates, 2, 'active denial should discard the terminal request before retry');
 
   const loginPageSource = fs.readFileSync(path.join(root, 'pages/LoginPage.ets'), 'utf8');
-  assert.match(loginPageSource, /this\.loginFeedbackVisible = true;\s+const message = this\.isFixedDeviceLoginError\(\) \? this\.getDeviceLoginErrorText\(\) :\s+ErrorMessageUtil\.getLoginDisplayMessage\(this\.getUIContext\(\), this\.viewModel\.lastError,/,
-    'failed device request must show the formatted original request error and enable login feedback');
-  assert.match(loginPageSource, /if \(\(this\.feedbackVisible \|\| this\.loginFeedbackVisible\) && !this\.isNeed2FA && !this\.isNeedNewDevice\)\s*\{[\s\S]*?this\.feedbackEntry\(\)/,
-    'login feedback entry must render for an ordinary device request failure');
+  assert.match(loginPageSource, /const message = this\.isFixedDeviceLoginError\(\) \? this\.getDeviceLoginErrorText\(\) :\s+ErrorMessageUtil\.getLoginDisplayMessage\(this\.getUIContext\(\), this\.viewModel\.lastError,/,
+    'failed device request keeps the formatted original request error');
+  assert.match(loginPageSource, /\.title\(\{\s*builder: \(\): void => this\.loginTitleBar\(\),\s*height: 56\s*\}\)/,
+    'OH title builder retains the help action through login and verification states');
+  const titleBuilderMatch = loginPageSource.match(/@Builder\s+private loginTitleBar\(\)[\s\S]*?(?=\n  build\(\))/);
+  assert.ok(titleBuilderMatch, 'OH login title builder is present');
+  assert.match(titleBuilderMatch[0], /Image\(\$r\('app\.media\.icon_help'\)\)/,
+    'login title action uses the help icon');
+  assert.match(titleBuilderMatch[0], /\.accessibilityText\(\$r\('app\.string\.log_export_action'\)\)/,
+    'login title icon exposes the log export action to accessibility');
+  assert.doesNotMatch(titleBuilderMatch[0], /(?:^|\r?\n)\s*Text\(\$r\('app\.string\.log_export_action'\)\)/,
+    'login title action does not render an extra visible label');
+  assert.match(loginPageSource, /@Builder\s+private loginTitleBar\(\)[\s\S]*?this\.logExportDialogController\.open\(\)/,
+    'login title builder opens its existing pure log export dialog');
+  const settingsPageSource = fs.readFileSync(path.join(root, 'pages/SettingsPage.ets'), 'utf8');
+  for (const [name, source] of [['login', loginPageSource], ['settings', settingsPageSource]]) {
+    assert.match(source, /builder: LogExportDialog\(\{\}\)/, `${name} page creates the pure log export dialog`);
+    assert.match(source, /logExportDialogController\.open\(\)/, `${name} page opens the pure log export dialog`);
+  }
   console.log('PASS: login configuration, passkey/OTP transitions and device login continuation/cancellation');
 }
 

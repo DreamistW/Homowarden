@@ -11,7 +11,9 @@ import { DatabaseUtil } from '../../../main/ets/utils/DatabaseUtil';
 import { CredentialStore } from '../../../main/ets/utils/CredentialStore';
 import { AppearanceUtil, InterfaceColor, InterfaceLanguage } from '../../../main/ets/utils/AppearanceUtil';
 import { CryptoUtil } from '../../../main/ets/utils/CryptoUtil';
-import { CipherItemType, CipherFieldType, DBTableName, FilterType, MASTER_KEY, USER_KEY } from '../../../main/ets/utils/Constants';
+import { BitwardenCipherBlob } from '../../../main/ets/utils/BitwardenCipherBlob';
+import { VaultCredentialKey } from '../../../main/ets/utils/VaultCredentialKey';
+import { CipherItemType, CipherFieldType, DBTableName, FilterType } from '../../../main/ets/utils/Constants';
 
 interface CheckResult {
   appearance: string;
@@ -31,6 +33,7 @@ interface CrudReport {
   baselineCount: number;
   finalCount: number;
   assertions: number;
+  cryptoVersions: string[];
   results: CheckResult[];
 }
 
@@ -59,7 +62,7 @@ export class CrudChecks {
   private report: CrudReport = {
     ownedIds: [], remainingIds: [],
     runId: `${Date.now()}`, startedAt: new Date().toISOString(), finishedAt: '',
-    baselineCount: 0, finalCount: 0, assertions: 0, results: []
+    baselineCount: 0, finalCount: 0, assertions: 0, cryptoVersions: [], results: []
   };
 
   constructor(context: Context, print: (message: string) => Promise<void>) {
@@ -213,7 +216,17 @@ export class CrudChecks {
   }
 
   private async serverPlain(id: string): Promise<Cipher> {
-    const cipher = await getCipherById(id);
+    let cipher = await getCipherById(id);
+    if (cipher.data) {
+      // Blob 的密钥包装可独立使用 V1 或 V2，按线上包装前缀记录实际协议。
+      this.check('server.raw.data.versioned', this.isVersionedCipherBlob(cipher.data), true);
+      const blob = JSON.parse(cipher.data) as Record<string, Object>;
+      const wrappedCek = blob.wrapped_cek as string;
+      this.recordCryptoVersion(wrappedCek.startsWith('2.') ? 'v1-aes-cbc-hmac-cipher-blob' :
+        'v2-cose-cipher-blob');
+      cipher = await BitwardenCipherBlob.open(cipher, this.key);
+      return cipher;
+    }
     // 在解密前验证线上格式；decryptField 会把 null 和空串都显示为空，不能据此判断协议兼容。
     this.checkEncryptedText('server.raw.name', cipher.name);
     this.checkEncryptedText('server.raw.notes', cipher.notes);
@@ -258,7 +271,32 @@ export class CrudChecks {
   }
 
   private checkEncryptedText(label: string, value: string | null | undefined): void {
-    this.check(label, value === null || value === undefined || /^2\.[^|]+\|[^|]+\|[^|]+$/.test(value), true);
+    if (value === null || value === undefined) { return; }
+    if (value === '') {
+      this.check(label, false, true);
+      return;
+    }
+    const isV1 = /^2\.[^|]+\|[^|]+\|[^|]+$/.test(value);
+    const isV2 = /^7\.[A-Za-z0-9+/]+={0,2}$/.test(value);
+    this.check(label, isV1 || isV2, true);
+    if (isV1) { this.recordCryptoVersion('v1-aes-cbc-hmac-fields'); }
+    if (isV2) { this.recordCryptoVersion('v2-cose-fields'); }
+  }
+
+  private recordCryptoVersion(version: string): void {
+    if (!this.report.cryptoVersions.includes(version)) { this.report.cryptoVersions.push(version); }
+  }
+
+  private isVersionedCipherBlob(data: string): boolean {
+    try {
+      const blob = JSON.parse(data) as Record<string, Object>;
+      return blob.format_version === 1 && typeof blob.wrapped_cek === 'string' &&
+        ((blob.wrapped_cek as string).startsWith('2.') || (blob.wrapped_cek as string).startsWith('7.')) &&
+        (blob.wrapped_cek as string).length > 0 && typeof blob.envelope === 'string' &&
+        (blob.envelope as string).length > 0;
+    } catch (_) {
+      return false;
+    }
   }
 
   private async local(id: string, sync: boolean): Promise<Cipher> {
@@ -394,8 +432,8 @@ export class CrudChecks {
   async run(matrix: boolean = false): Promise<number> {
     if (matrix) { AppearanceUtil.initialize(this.context); }
     await CredentialStore.initialize(this.context);
-    CredentialStore.sessionSync();
-    this.key = await CryptoUtil.decryptUserKey(CredentialStore.querySync(USER_KEY), CredentialStore.querySync(MASTER_KEY));
+    const session = CredentialStore.sessionSync();
+    this.key = await VaultCredentialKey.resolve(session.values);
     await DatabaseUtil.init(this.context);
     await DatabaseUtil.getInstance().createTable();
     this.baseline = (await getAllCiphers()).ciphers || [];

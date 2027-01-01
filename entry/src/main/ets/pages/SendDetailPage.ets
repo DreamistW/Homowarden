@@ -609,12 +609,12 @@ export struct SendDetailPage {
       return;
     }
     const id = this.detailParams?.id ?? '';
-    const expectedRevision = this.detail?.revisionDate ?? null;
+    const expectedVersion = this.detail?.editVersion ?? null;
     const generation = ++this.loadGeneration;
     const sessionRevision = this.vaultSessionRevision;
     this.isSaving = true;
     try {
-      const result = await this.viewModel.save(id, draft, expectedRevision);
+      const result = await this.viewModel.save(id, draft, expectedVersion);
       if (generation !== this.loadGeneration || !this.isMounted ||
         sessionRevision !== this.vaultSessionRevision || !VaultViewModel.isSessionActive()) {
         return;
