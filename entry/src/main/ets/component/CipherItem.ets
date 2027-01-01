@@ -106,7 +106,8 @@ export struct CipherItem {
         action: () => this.onEdit?.()
       });
     }
-    if (this.cipher.type === CipherItemType.LOGIN) {
+    // 未配置 URL 的登录项不提供前往入口；旧调用缺少可用性信息时保持原有菜单。
+    if (this.cipher.type === CipherItemType.LOGIN && this.cipher.hasUrl !== false) {
       items.push({
         value: $r('app.string.vault_menu_open_url'),
         action: () => this.onOpenUrl?.()

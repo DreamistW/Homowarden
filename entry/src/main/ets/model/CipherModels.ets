@@ -42,6 +42,9 @@ export enum CipherDisplaySubtitleKind {
  */
 export interface Cipher {
   id: string; // 密码项ID
+  /** 服务端整条目密文，原样保存并在读取时解封。 */
+  data?: string | null;
+  encryptedByKeyId?: string | null;
   type: CipherItemType; // 密码项类型（1=登录，2=安全笔记，3=卡片，4=身份信息）
   name: string; // 名称
   favorite: boolean; // 是否收藏
@@ -84,6 +87,8 @@ export interface Cipher {
   cardNumber?: string;
   // 仅记录登录项是否配置 TOTP，列表不保留 TOTP 密钥明文
   hasTotp?: boolean;
+  // 仅记录登录项是否配置了非空 URL，列表菜单据此隐藏“前往 URL”
+  hasUrl?: boolean;
   // 列表投影中实际存在值的快捷复制字段，菜单据此隐藏空字段的复制选项
   copyFields?: CipherCopyField[];
 }
@@ -92,6 +97,8 @@ export interface Cipher {
  * 登录信息结构
  */
 export interface CipherLogin {
+  /** V2 整条目携带的 HTTP 认证开关。 */
+  httpAuthenticationEnabled?: boolean;
   username: string | null; // 用户名
   password: string | null; // 密码
   passwordRevisionDate: string | null; // 密码更新时间
@@ -264,6 +271,7 @@ export interface CipherPasswordHistoryJsonRequest {
 }
 
 export interface CipherLoginJsonRequest {
+  httpAuthenticationEnabled?: boolean;
   username: string | null;
   password: string | null;
   totp: string | null;
@@ -291,6 +299,8 @@ export interface CipherFido2CredentialJsonRequest {
 }
 
 export interface CipherJsonRequest {
+  data?: string | null;
+  encryptedByKeyId?: string | null;
   notes: string | null;
   attachments2: Record<string, CipherAttachmentRequest> | null;
   reprompt: number;

@@ -1,14 +1,18 @@
-import { Logger } from '@nzy/logger';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { Cipher, CipherLogin } from '../model/CipherModels';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { CredentialStore } from '../utils/CredentialStore';
-import { CipherItemType, DBTableName, EMAIL_KEY, KDF_PARAM_KEY, MASTER_KEY, PRIVATE_KEY } from '../utils/Constants';
+import { CipherItemType, DBTableName, DEVICE_LOGIN_USER_KEY, EMAIL_KEY, KDF_PARAM_KEY, MASTER_KEY,
+  PRIVATE_KEY, USER_KEY } from '../utils/Constants';
 import { CryptoUtil } from '../utils/CryptoUtil';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
 import { AppText, AppTextKey } from '../localization/AppText';
 import { relationalStore } from '@kit.ArkData';
 import { VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
+import { BitwardenCipherBlob } from '../utils/BitwardenCipherBlob';
 
 /**
  * 解密包含 TOTP 的登录项，并在查看详情前重新验证主密码
@@ -55,6 +59,10 @@ export class TotpListViewModel {
     const ciphersWithTotp: Cipher[] = [];
     for (const cipher of loginCiphers) {
       cipher.login = emptyLogin;
+      if (!cipher.organizationId && cipher.data && cipher.hasTotp === true) {
+        ciphersWithTotp.push(cipher);
+        continue;
+      }
       const row = loginRowByCipherId.get(cipher.id);
       const encTotp = row ? (row.totp as string) : '';
       if (encTotp && encTotp.length > 0) {
@@ -68,8 +76,22 @@ export class TotpListViewModel {
       await VaultOrganizationRepository.unlock((await DatabaseUtil.getInstance().queryAllData(DBTableName.ORGANIZATIONS))
         .filter(row => organizationIds.has(row.id as string)), this.symmetricKey, session.values[PRIVATE_KEY] ?? '') :
       new Map<string, string>();
+    let failed = 0;
     await Promise.all(ciphersWithTotp.map(async (cipher) => {
       const row = loginRowByCipherId.get(cipher.id);
+      const hasPersonalCipherBlob = !cipher.organizationId && !!cipher.data && cipher.hasTotp === true;
+      if (hasPersonalCipherBlob) {
+        try {
+          if (cipher.viewPassword === false) { return; }
+          const opened = await BitwardenCipherBlob.open(cipher, this.symmetricKey);
+          cipher.login = { username: opened.login?.username ?? '', totp: opened.login?.totp ?? '',
+            password: null, passwordRevisionDate: null, uris: [] };
+        } catch (_) {
+          failed++;
+          cipher.login = emptyLogin;
+        }
+        return;
+      }
       if (!row) {
         cipher.login = emptyLogin;
         return;
@@ -89,8 +111,8 @@ export class TotpListViewModel {
         cipher.login = {
           username: username, totp: totp, password: null, passwordRevisionDate: null, uris: []
         };
-      } catch (err) {
-        Logger.error(`Failed to load login for cipher: ${err}`);
+      } catch (_) {
+        failed++;
         cipher.login = emptyLogin;
       }
     }));
@@ -99,6 +121,12 @@ export class TotpListViewModel {
       session.owner !== CredentialStore.sessionSync().owner) { return false; }
     this.totpCiphers = loginCiphers.filter(cipher => !!cipher.login?.totp);
     this.filterCiphers('');
+    if (failed > 0) {
+      DfxManager.report('usage', 'totp_failed', {
+        action: 'load', stage: 'decrypt', err: failed === ciphersWithTotp.length ?
+          DfxErrorCategory.DECRYPTION_FAILED : DfxErrorCategory.DECRYPTION_PARTIAL
+      });
+    }
     return true;
   }
 
@@ -122,17 +150,18 @@ export class TotpListViewModel {
 
     try {
       // 获取存储的 KDF 参数
-      const kdfParamStr: string = CredentialStore.querySync(KDF_PARAM_KEY);
+      const session = CredentialStore.sessionSync();
+      const kdfParamStr: string = session.values[KDF_PARAM_KEY] ?? '';
       if (!kdfParamStr) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
 
       const kdfParams: PreloginResponse = JSON.parse(kdfParamStr);
-      const storedMasterKey = CredentialStore.querySync(MASTER_KEY);
-      const email = CredentialStore.querySync(EMAIL_KEY);
+      const storedMasterKey = session.values[MASTER_KEY] ?? '';
+      const email = session.values[EMAIL_KEY] ?? '';
 
-      if (!storedMasterKey) {
+      if (!storedMasterKey && !session.values[DEVICE_LOGIN_USER_KEY]) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
@@ -142,7 +171,12 @@ export class TotpListViewModel {
       const derivedMasterKey = await CryptoUtil.deriveMasterKey(passwordInput, params);
 
       // 验证派生的主密钥是否与存储的匹配
-      if (derivedMasterKey === storedMasterKey) {
+      const matches = await VaultCredentialKey.matchesMasterKey(session.values, derivedMasterKey);
+      const current = CredentialStore.sessionSync();
+      if (matches && session.owner === current.owner &&
+        current.values[DEVICE_LOGIN_USER_KEY] === session.values[DEVICE_LOGIN_USER_KEY] &&
+        current.values[MASTER_KEY] === session.values[MASTER_KEY] &&
+        current.values[USER_KEY] === session.values[USER_KEY]) {
         return true;
       } else {
         this.errorMessage = new AppText(AppTextKey.MASTER_PASSWORD_WRONG);
@@ -150,7 +184,10 @@ export class TotpListViewModel {
       }
     } catch (error) {
       this.verificationError = error as Object;
-      Logger.error(`Master password verification failed: ${error}`);
+      DfxManager.report('usage', 'totp_failed', {
+        action: 'view', stage: 'authorize', err: DfxErrorCategory.OTHER,
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
       this.errorMessage = new AppText((error as Error).message === 'argon2_resources_unavailable' ?
         AppTextKey.KDF_RESOURCES_UNAVAILABLE : AppTextKey.VERIFICATION_FAILED);
       return false;

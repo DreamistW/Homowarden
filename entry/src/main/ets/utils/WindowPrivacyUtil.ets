@@ -1,11 +1,11 @@
 import { window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { BusinessError } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
 import { SCREEN_CAPTURE_PROTECTION } from './Constants';
 import { CredentialStore } from './CredentialStore';
 import { BackgroundErrorStore } from './BackgroundErrorStore';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 
 /** 防截图开关保存结果及其对应错误文案。 */
 export interface PrivacyUpdateResult {
@@ -48,7 +48,7 @@ export class WindowPrivacyUtil {
     if (!WindowPrivacyUtil.initialization) {
       WindowPrivacyUtil.initialization = WindowPrivacyUtil.openPreferences(context).catch((error: Error) => {
         WindowPrivacyUtil.initialization = undefined;
-        WindowPrivacyUtil.logError('init screen capture protection preference', error, 'privacy-save');
+        WindowPrivacyUtil.recordFailure('load', error, 'privacy-save');
         throw error;
       });
     }
@@ -64,7 +64,6 @@ export class WindowPrivacyUtil {
     }
     WindowPrivacyUtil.store = store;
     BackgroundErrorStore.clear('privacy-save');
-    Logger.info('Screen capture protection preferences ready');
   }
 
   static isScreenCaptureProtectionEnabled(): boolean {
@@ -74,7 +73,7 @@ export class WindowPrivacyUtil {
     try {
       return WindowPrivacyUtil.store.getSync(SCREEN_CAPTURE_PROTECTION, 1) !== 0;
     } catch (error) {
-      WindowPrivacyUtil.logError('read screen capture protection preference', error as Object, 'privacy-save');
+      WindowPrivacyUtil.recordFailure('load', error as Object, 'privacy-save');
       return true;
     }
   }
@@ -89,7 +88,7 @@ export class WindowPrivacyUtil {
     const store = WindowPrivacyUtil.store;
     if (!store) {
       preferenceError = new Error('Screen capture protection preferences are not ready');
-      Logger.error('Failed to save screen capture protection preference. Code: unavailable, message: Store is not ready');
+      WindowPrivacyUtil.recordFailure('save', preferenceError, 'privacy-save');
       return { success: false, error: preferenceError, fallback: $r('app.string.error_save_failed') };
     }
     let saved = false;
@@ -100,7 +99,7 @@ export class WindowPrivacyUtil {
       BackgroundErrorStore.clear('privacy-save');
     } catch (error) {
       preferenceError = error as Object;
-      WindowPrivacyUtil.logError('save screen capture protection preference', preferenceError, 'privacy-save');
+      WindowPrivacyUtil.recordFailure('save', preferenceError, 'privacy-save');
     }
     const stage = WindowPrivacyUtil.activeStage;
     if (!stage) {
@@ -164,13 +163,12 @@ export class WindowPrivacyUtil {
         return { success: false, error: null, stale: true };
       }
       BackgroundErrorStore.clear('privacy-apply');
-      Logger.info(`Window privacy mode set to ${isPrivacyMode}.`);
       return { success: true, error: null, stale: false };
     } catch (error) {
       if (!WindowPrivacyUtil.isStageCurrent(stage, generation)) {
         return { success: false, error: null, stale: true };
       }
-      WindowPrivacyUtil.logError('set window privacy mode', error as Object, 'privacy-apply');
+      WindowPrivacyUtil.recordFailure('apply', error as Object, 'privacy-apply');
       return { success: false, error: error as Object, stale: false };
     }
   }
@@ -192,10 +190,13 @@ export class WindowPrivacyUtil {
     }
   }
 
-  private static logError(operation: string, error: Object, source: string): void {
+  private static recordFailure(stage: string, error: Object, source: string): void {
     BackgroundErrorStore.setError(source, error, source === 'privacy-apply' ?
       $r('app.string.error_privacy_apply_failed') : $r('app.string.error_save_failed'));
-    const details = error as BusinessError;
-    Logger.error(`Failed to ${operation}. Code: ${details.code ?? 'unknown'}, message: ${details.message ?? 'Unknown error'}`);
+    DfxManager.report('platform', 'privacy_protection_fail', {
+      feature: 'screen_capture', stage: stage,
+      err: source === 'privacy-apply' ? DfxErrorCategory.OTHER : DfxErrorCategory.STORAGE_ERROR,
+      sys_code: DfxManager.extractSysCode(error)
+    });
   }
 }

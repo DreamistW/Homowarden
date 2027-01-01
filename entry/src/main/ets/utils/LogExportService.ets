@@ -1,21 +1,34 @@
 import { util } from '@kit.ArkTS';
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
-import { hiAppEvent } from '@kit.PerformanceAnalysisKit';
-import { Logger } from '@nzy/logger';
-import { LogSanitizer } from './LogSanitizer';
-import { SanitizingFileStrategy } from './SanitizingFileStrategy';
+import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
+import { DfxLocalArchive } from '../dfx/DfxLocalArchive';
+import { SafeLogger } from './SafeLogger';
 
-const LOG_DIRECTORY = 'diagnostic_logs';
-const SESSION_LOG_FILE = 'current-session.log';
-const PREVIOUS_SESSION_LOG_FILE = 'previous-session.log';
-const CRASH_LOG_FILE = 'crash-events.log';
-const MAX_CRASH_LOG_CHARACTERS = 512 * 1024;
-const EXPORT_PREFIX = 'Homowarden_';
+const SESSION_LOG_FILE = 'current-session-v2.log';
+const PREVIOUS_SESSION_LOG_FILE = 'previous-session-v2.log';
+const CRASH_LOG_FILE = 'crash-events-v2.log';
+const LEGACY_LOG_FILES: string[] = ['current-session.log', 'previous-session.log', 'crash-events.log'];
+const MAX_CRASH_EVENTS = 100;
+const SESSION_LOG_MAX_BYTES = 384 * 1024;
+const SESSION_LOG_RETAINED_CHARACTERS = 64 * 1024;
+const DIAGNOSTIC_LOG_TAG = 'Homowarden';
+const CRASH_ERROR_NAMES: string[] = [
+  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'EvalError', 'URIError',
+  'NativeCrash', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGSEGV', 'SIGTRAP'
+];
+export const EXPORT_PREFIX = 'Homowarden_';
 const LEGACY_EXPORT_PREFIX = 'homowarden-logs-';
 
-/** 管理当前启动会话的 Logger 文件和文件导出流程。 */
+interface CrashDiagnostic {
+  event: string;
+  recorded_at: string;
+  err_name: string;
+  version_code?: number;
+}
+
+/** 管理当前启动会话的诊断日志和文件导出流程。 */
 export class LogExportService {
   static lastError: Object | null = null;
   private static sessionLogPath: string = '';
@@ -23,31 +36,35 @@ export class LogExportService {
   private static exportDirectory: string = '';
   private static exporting: boolean = false;
   private static crashWatcher?: hiAppEvent.Watcher;
+  static initializeDiagnostics(): void {
+    SafeLogger.setSink((level: string, message: string): void => {
+      if (level === 'error') {
+        hilog.error(0x0000, DIAGNOSTIC_LOG_TAG, '%{public}s', message);
+      } else {
+        hilog.info(0x0000, DIAGNOSTIC_LOG_TAG, '%{public}s', message);
+      }
+      LogExportService.appendSessionDiagnostic(level, message);
+    });
+  }
 
   static initialize(context: common.UIAbilityContext): void {
-    const logDirectory = `${context.filesDir}/${LOG_DIRECTORY}`;
+    const logDirectory = `${context.filesDir}/${DfxLocalArchive.LOG_DIRECTORY_NAME}`;
     LogExportService.logDirectory = logDirectory;
     LogExportService.exportDirectory = context.cacheDir;
+    LogExportService.initializeDiagnostics();
     try {
       LogExportService.clearOldExports(context.cacheDir);
       if (!fileIo.accessSync(logDirectory)) {
         fileIo.mkdirSync(logDirectory, true);
       }
+      // 旧会话允许自由文本，无法确认其中的内容可导出。
+      LEGACY_LOG_FILES.forEach((name: string) => LogExportService.unlinkIfExists(`${logDirectory}/${name}`));
       LogExportService.rotateSessionLog(logDirectory);
       LogExportService.sessionLogPath = `${logDirectory}/${SESSION_LOG_FILE}`;
-      Logger.init({
-        tag: 'Homowarden',
-        parentPath: logDirectory,
-        isEnable: true,
-        isShowFile: true,
-        jsonWrite: true,
-        debugLevelWrite: true
-      }, new SanitizingFileStrategy(SESSION_LOG_FILE));
-      Logger.info('Diagnostic log session started');
+      SafeLogger.info('Diagnostic log session started');
       LogExportService.registerCrashWatcher();
-    } catch (error) {
-      // 初始化失败时 Logger 仍可继续输出到 HiLog，不能因此阻止应用启动。
-      console.error(`Failed to initialize diagnostic logging: ${LogExportService.errorMessage(error)}`);
+    } catch (_) {
+      console.error('Failed to initialize diagnostic logging');
     }
   }
 
@@ -58,7 +75,7 @@ export class LogExportService {
     }
     LogExportService.exporting = true;
     try {
-      Logger.info('Preparing sanitized diagnostic log export');
+      SafeLogger.info('Preparing sanitized diagnostic log export');
       const sanitizedSnapshot = LogExportService.buildExportSnapshot();
       const context = uiContext.getHostContext() as common.UIAbilityContext;
       const options = new picker.DocumentSaveOptions();
@@ -86,7 +103,8 @@ export class LogExportService {
     } catch (error) {
       const businessError = error as BusinessError;
       LogExportService.lastError = error as Object;
-      Logger.error(`Failed to export diagnostic logs. Code: ${businessError.code ?? 0}, message: ${businessError.message ?? ''}`);
+      const code = Number.isSafeInteger(businessError.code) ? businessError.code : 0;
+      SafeLogger.error(`Failed to export diagnostic logs. Code: ${code}`);
       return false;
     } finally {
       LogExportService.exporting = false;
@@ -103,6 +121,26 @@ export class LogExportService {
     }
   }
 
+  private static appendSessionDiagnostic(level: string, message: string): void {
+    const path = LogExportService.sessionLogPath;
+    if (!path) {
+      return;
+    }
+    const line = `${new Date().toISOString()} ${level} ${message}\n`;
+    if (fileIo.accessSync(path) && fileIo.statSync(path).size >= SESSION_LOG_MAX_BYTES) {
+      const retained = fileIo.readTextSync(path, { encoding: 'utf-8' }).slice(-SESSION_LOG_RETAINED_CHARACTERS);
+      const newline = retained.indexOf('\n');
+      LogExportService.writeSnapshot(path, (newline >= 0 ? retained.substring(newline + 1) : '') + line);
+      return;
+    }
+    const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.APPEND);
+    try {
+      fileIo.writeSync(file.fd, line);
+    } finally {
+      fileIo.closeSync(file);
+    }
+  }
+
   private static rotateSessionLog(logDirectory: string): void {
     const currentPath = `${logDirectory}/${SESSION_LOG_FILE}`;
     if (!fileIo.accessSync(currentPath)) {
@@ -110,7 +148,7 @@ export class LogExportService {
     }
     const previousPath = `${logDirectory}/${PREVIOUS_SESSION_LOG_FILE}`;
     const previousSession = fileIo.readTextSync(currentPath, { encoding: 'utf-8' });
-    LogExportService.writeSnapshot(previousPath, LogSanitizer.sanitize(previousSession));
+    LogExportService.writeSnapshot(previousPath, previousSession);
     fileIo.unlinkSync(currentPath);
   }
 
@@ -119,15 +157,19 @@ export class LogExportService {
       return;
     }
     const watcher: hiAppEvent.Watcher = {
-      name: 'homowardenCrashLogWatcher',
-      appEventFilters: [{
-        domain: hiAppEvent.domain.OS,
-        names: [hiAppEvent.event.APP_CRASH]
-      }],
+      name: 'homowardenDiagnosticsWatcher',
+      appEventFilters: [
+        {
+          domain: hiAppEvent.domain.OS,
+          names: [hiAppEvent.event.APP_CRASH]
+        }
+      ],
       onReceive: (_domain: string, eventGroups: Array<hiAppEvent.AppEventGroup>): void => {
         eventGroups.forEach((eventGroup: hiAppEvent.AppEventGroup) => {
           eventGroup.appEventInfos.forEach((eventInfo: hiAppEvent.AppEventInfo) => {
-            LogExportService.persistCrashEvent(eventInfo);
+            if (eventInfo.domain === hiAppEvent.domain.OS && eventInfo.name === hiAppEvent.event.APP_CRASH) {
+              LogExportService.persistCrashEvent(eventInfo);
+            }
           });
         });
       }
@@ -138,46 +180,78 @@ export class LogExportService {
 
   private static persistCrashEvent(eventInfo: hiAppEvent.AppEventInfo): void {
     try {
-      let entry = `\n===== APP_CRASH ${new Date().toISOString()} =====\n` +
-        `${JSON.stringify(eventInfo.params)}\n`;
-      const externalLogs = eventInfo.params['external_log'] as Array<string> | undefined;
-      externalLogs?.forEach((path: string) => {
-        try {
-          entry += `\n--- external crash log ---\n${fileIo.readTextSync(path, { encoding: 'utf-8' })}\n`;
-        } catch (error) {
-          entry += `\n--- external crash log unavailable: ${LogExportService.errorMessage(error as Object)} ---\n`;
-        }
-      });
-
+      const record: CrashDiagnostic = {
+        event: 'APP_CRASH',
+        recorded_at: new Date().toISOString(),
+        err_name: LogExportService.crashType(eventInfo.params['exception'])
+      };
+      const code = LogExportService.appVersionCode();
+      if (code !== undefined) {
+        record.version_code = code;
+      }
       const crashPath = `${LogExportService.logDirectory}/${CRASH_LOG_FILE}`;
       const oldContent = fileIo.accessSync(crashPath) ?
         fileIo.readTextSync(crashPath, { encoding: 'utf-8' }) : '';
-      const combined = LogSanitizer.sanitize(oldContent + entry);
-      const retained = combined.length > MAX_CRASH_LOG_CHARACTERS ?
-        combined.substring(combined.length - MAX_CRASH_LOG_CHARACTERS) : combined;
-      LogExportService.writeSnapshot(crashPath, retained);
-      Logger.info('Previous application crash was added to the diagnostic archive');
-    } catch (error) {
-      Logger.error(`Failed to archive application crash: ${LogExportService.errorMessage(error as Object)}`);
+      const records = oldContent ? oldContent.trimEnd().split('\n') : [];
+      records.push(JSON.stringify(record));
+      LogExportService.writeSnapshot(crashPath, records.slice(-MAX_CRASH_EVENTS).join('\n') + '\n');
+      SafeLogger.info('Previous application crash was added to the diagnostic archive');
+    } catch (_) {
+      SafeLogger.error('Failed to archive application crash');
     }
   }
 
-  private static buildExportSnapshot(): string {
-    const sections: Array<string> = [];
-    LogExportService.addLogSection(sections, 'CRASH EVENTS', CRASH_LOG_FILE);
-    LogExportService.addLogSection(sections, 'PREVIOUS SESSION', PREVIOUS_SESSION_LOG_FILE);
-    LogExportService.addLogSection(sections, 'CURRENT SESSION', SESSION_LOG_FILE);
-    return LogSanitizer.sanitize(sections.join('\n\n'));
+  private static crashType(exception: hiAppEvent.ParamType | undefined): string {
+    if (typeof exception !== 'string') {
+      return 'unknown';
+    }
+    if (CRASH_ERROR_NAMES.includes(exception)) {
+      return exception;
+    }
+    try {
+      const parsed = JSON.parse(exception) as Record<string, string>;
+      return CRASH_ERROR_NAMES.includes(parsed?.['name']) ? parsed['name'] : 'unknown';
+    } catch (_) {
+      return 'unknown';
+    }
   }
 
-  private static addLogSection(sections: Array<string>, title: string, filename: string): void {
-    const path = `${LogExportService.logDirectory}/${filename}`;
+  private static appVersionCode(): number | undefined {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      return Number.isSafeInteger(info.versionCode) && info.versionCode >= 0 ? info.versionCode : undefined;
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  static buildExportSnapshot(): string {
+    const text: string[] = [];
+    if (LogExportService.logDirectory) {
+      LogExportService.addLogSection(text, 'CRASH EVENTS', CRASH_LOG_FILE);
+      LogExportService.addLogSection(text, 'DFX EVENTS', DfxLocalArchive.DFX_LOG_FILE_NAME);
+      LogExportService.addLogSection(text, 'PREVIOUS SESSION', PREVIOUS_SESSION_LOG_FILE);
+      LogExportService.addLogSection(text, 'CURRENT SESSION', SESSION_LOG_FILE);
+    }
+    return text.join('\n\n');
+  }
+
+  private static addLogSection(text: string[], title: string, fileName: string): void {
+    const path = `${LogExportService.logDirectory}/${fileName}`;
     if (!fileIo.accessSync(path)) {
       return;
     }
-    const content = fileIo.readTextSync(path, { encoding: 'utf-8' });
+    const rawContent = fileIo.readTextSync(path, { encoding: 'utf-8' });
+    const content = fileName === DfxLocalArchive.DFX_LOG_FILE_NAME ?
+      DfxLocalArchive.sanitizeArchive(rawContent) : rawContent;
     if (content.length > 0) {
-      sections.push(`===== ${title} =====\n${content}`);
+      text.push(`===== ${title} =====\n${content}`);
+    }
+  }
+
+  private static unlinkIfExists(path: string): void {
+    if (fileIo.accessSync(path)) {
+      fileIo.unlinkSync(path);
     }
   }
 
@@ -194,15 +268,11 @@ export class LogExportService {
     });
   }
 
-  private static timestamp(): string {
+  static timestamp(): string {
     const date = new Date();
     const pad = (value: number): string => value.toString().padStart(2, '0');
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-` +
       `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
   }
 
-  private static errorMessage(error: Object): string {
-    const businessError = error as BusinessError;
-    return businessError.message ?? String(error);
-  }
 }

@@ -1,6 +1,7 @@
 import { AppErrorDialog } from '../utils/AppErrorDialog';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 import { GeneratorDatabaseUtil, GENERATOR_HISTORY_TABLE } from '../utils/GeneratorDatabaseUtil';
 import { GeneratorHistoryItem, GeneratorRecordType } from '../model/GeneratorHistoryModel';
 import { CipherFormAction } from '../component/CipherFormAction';
@@ -139,13 +140,21 @@ struct GeneratorHistory {
       return true;
     } catch (err) {
       if (generation !== this.historyLoadGeneration || appearance !== this.appearanceGeneration) { return true; }
-      Logger.error(`Failed to load generator history: ${JSON.stringify(err)}`);
+      this.reportFailure('history_load', err as Object);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_load_failed'));
       return false;
     }
   }
 
   // 复制功能
+  private reportFailure(stage: string, error: Object): void {
+    DfxManager.report('usage', 'generator_failed', {
+      source: 'history', stage: stage,
+      err: stage === 'clipboard' ? DfxErrorCategory.OTHER : DfxErrorCategory.STORAGE_ERROR,
+      sys_code: DfxManager.extractSysCode(error)
+    });
+  }
+
   private async copyContent(text: string): Promise<void> {
     if (text.length === 0) {
       return;
@@ -156,8 +165,7 @@ struct GeneratorHistory {
       await systemPasteboard.setData(pasteData);
       AppToast.show(this.getUIContext(), $r('app.string.generator_copied'));
     } catch (error) {
-      const err = error as BusinessError;
-      Logger.error(`Failed to copy generator content: ${err.message}`);
+      this.reportFailure('clipboard', error as Object);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.share_copy_failed'));
     }
   }
@@ -185,8 +193,7 @@ struct GeneratorHistory {
       }
       return true;
     } catch (err) {
-      const error = err as BusinessError;
-      Logger.error(`Failed to delete generator history: code=${error.code}, message=${error.message}`);
+      this.reportFailure('history_delete', err as Object);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_delete_failed'));
       return false;
     }
@@ -202,8 +209,7 @@ struct GeneratorHistory {
       AppToast.show(this.getUIContext(), $r('app.string.generator_cleared'));
       return true;
     } catch (err) {
-      const error = err as BusinessError;
-      Logger.error(`Failed to clear generator history: code=${error.code}, message=${error.message}`);
+      this.reportFailure('history_clear', err as Object);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_delete_failed'));
       return false;
     }
@@ -284,8 +290,7 @@ struct GeneratorHistory {
       AppToast.show(this.getUIContext(), $r('app.string.common_delete_success'));
       return true;
     } catch (err) {
-      const error = err as BusinessError;
-      Logger.error(`Failed to delete selected generator history: code=${error.code}, message=${error.message}`);
+      this.reportFailure('history_delete', err as Object);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_delete_failed'));
       return false;
     }

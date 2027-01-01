@@ -1,4 +1,3 @@
-import { Logger } from '@nzy/logger';
 import { relationalStore } from '@kit.ArkData';
 import { Context } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -31,7 +30,6 @@ export class DatabaseUtil {
 
   public static getInstance(): DatabaseUtil {
     if (DatabaseUtil.instance == null) {
-      Logger.info(`DatabaseUtil is not initialized`);
     }
     return DatabaseUtil.instance;
   }
@@ -53,7 +51,6 @@ export class DatabaseUtil {
       DatabaseUtil.store = await relationalStore.getRdbStore(context, config);
     } catch (error) {
       if ((error as BusinessError).code !== RDB_KEY_UNAVAILABLE) { throw error as Error; }
-      Logger.info('Vault cache key unavailable; opening encrypted resync cache');
       config.name = 'homowarden-resync.sql';
       DatabaseUtil.store = await relationalStore.getRdbStore(context, config);
     }
@@ -65,14 +62,12 @@ export class DatabaseUtil {
       if (DatabaseUtil.store != null) {
         DatabaseUtil.store.executeSql(sql, (err) => {
           if (err) {
-            Logger.error(`Failed to execute database statement, error message: ${err.message}`);
             reject(err);
           } else {
             resolve(true);
           }
         })
       } else {
-        Logger.error(`Database is undefined`);
         reject(new Error('Database is undefined'));
       }
     })
@@ -115,18 +110,15 @@ export class DatabaseUtil {
       if (DatabaseUtil.store != null) {
         DatabaseUtil.store.insert(table, data, (err, rowId) => {
           if (err) {
-            Logger.error(`Insert into ${table} failed, message is ${err.message}`);
             reject(err);
             return;
           }
-          Logger.info(`Insert into ${table} successful, rowId = ${rowId}`);
           if (!DatabaseUtil.transactionActive) {
             DatabaseUtil.store?.commit();
           }
           resolve(rowId);
         })
       } else {
-        Logger.error(`Database is undefined`);
         reject(new Error('Database is undefined'));
       }
     });
@@ -140,18 +132,15 @@ export class DatabaseUtil {
       if (DatabaseUtil.store != null) {
         DatabaseUtil.store.update(data, predicates, (err, rows) => {
           if (err) {
-            Logger.error(`Update ${table} failed, message is ${err.message}`);
             reject(err);
             return;
           }
-          Logger.info(`Updated ${table}, row count: ${rows}`);
           if (!DatabaseUtil.transactionActive) {
             DatabaseUtil.store?.commit();
           }
           resolve();
         })
       } else {
-        Logger.error(`Database is undefined`);
         reject(new Error('Database is undefined'));
       }
     })
@@ -165,18 +154,15 @@ export class DatabaseUtil {
       if (DatabaseUtil.store != null) {
         DatabaseUtil.store.delete(predicates, (err, rows) => {
           if (err) {
-            Logger.error(`Delete from ${table} failed, message is ${err.message}`);
             reject(err);
             return;
           }
-          Logger.info(`Deleted from ${table}, row count: ${rows}`);
           if (!DatabaseUtil.transactionActive) {
             DatabaseUtil.store?.commit();
           }
           resolve();
         })
       } else {
-        Logger.error(`Database is undefined`);
         reject(new Error(`Database is undefined`));
       }
     })
@@ -190,18 +176,15 @@ export class DatabaseUtil {
       if (DatabaseUtil.store != null) {
         DatabaseUtil.store.delete(predicates, (err, rows) => {
           if (err) {
-            Logger.error(`Delete from ${table} failed, message is ${err.message}`);
             reject(err);
             return;
           }
-          Logger.info(`Deleted from ${table}, row count: ${rows}`);
           if (!DatabaseUtil.transactionActive) {
             DatabaseUtil.store?.commit();
           }
           resolve();
         })
       } else {
-        Logger.error(`Database is undefined`);
         reject(new Error(`Database is undefined`));
       }
     })
@@ -227,7 +210,6 @@ export class DatabaseUtil {
       } catch (error) {
         const message = `${error}`;
         errors.push(`${table}: ${message}`);
-        Logger.error(`Failed to clear ${table} during logout: ${message}`);
       }
     }
     if (errors.length > 0) {
@@ -296,10 +278,8 @@ export class DatabaseUtil {
       if (DatabaseUtil.store != null) {
         DatabaseUtil.store.query(predicates, async (err, resultSet) => {
           if (err) {
-            Logger.error(`Query ${table} failed, message is ${err.message}`);
             reject(err);
           } else {
-            Logger.info(`Query from ${table}, row count: ${resultSet.rowCount}`);
             while (resultSet.goToNextRow()) {
               result.push(resultSet.getRow());
             }
@@ -308,7 +288,6 @@ export class DatabaseUtil {
           resolve(result);
         })
       } else {
-        Logger.error(`Database is undefined`);
         reject(new Error('Database is undefined'));
       }
     })
@@ -323,10 +302,8 @@ export class DatabaseUtil {
       if (DatabaseUtil.store != null) {
         DatabaseUtil.store.query(predicates, async (err, resultSet) => {
           if (err) {
-            Logger.error(`Query ${table} failed, message is ${err.message}`);
             reject(err);
           } else {
-            Logger.info(`Query from ${table}, row count: ${resultSet.rowCount}}`);
             if (resultSet.goToNextRow()) {
               result = resultSet.getRow();
             }
@@ -335,7 +312,6 @@ export class DatabaseUtil {
           resolve(result);
         })
       } else {
-        Logger.error(`Database is undefined`);
         reject(new Error('Database is undefined'));
       }
     })
@@ -353,11 +329,9 @@ export class DatabaseUtil {
           result = resultSet.getValue(resultSet.getColumnIndex(needColumn));
         }
       } else {
-        Logger.error(`Database is undefined`);
       }
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Query ${table} failed, message is ${error.message}`);
     }
     return result;
   }
@@ -377,11 +351,9 @@ export class DatabaseUtil {
         }
         resultSet.close();
       } else {
-        Logger.error(`Database is undefined`);
       }
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Query ${table} failed, message is ${error.message}`);
     }
     return result;
   }
@@ -421,6 +393,8 @@ export class DatabaseUtil {
       id TEXT PRIMARY KEY,
       type INTEGER NOT NULL,
       name TEXT NOT NULL,
+      opaque_data TEXT,
+      opaque_attachments TEXT,
       favorite INTEGER DEFAULT 0,
       edit INTEGER DEFAULT 1,
       folder_id TEXT,
@@ -428,6 +402,7 @@ export class DatabaseUtil {
       creation_date TEXT,
       revision_date TEXT,
       deleted_date TEXT,
+      archived_date TEXT,
       notes TEXT,
       reprompt INTEGER DEFAULT 0
     )
@@ -520,6 +495,24 @@ export class DatabaseUtil {
     )
   `;
     await DatabaseUtil.getInstance().executeSql(createCiphersTable);
+    // 已有密码库按列补齐，避免重建或丢弃旧快照。
+    const store = DatabaseUtil.store;
+    if (store !== null) {
+      const result = await store.querySql('PRAGMA table_info(ciphers)');
+      const columns = new Set<string>();
+      try {
+        while (result.goToNextRow()) {
+          columns.add(result.getString(result.getColumnIndex('name')));
+        }
+      } finally {
+        result.close();
+      }
+      for (const column of ['opaque_data', 'opaque_attachments', 'archived_date']) {
+        if (!columns.has(column)) {
+          await DatabaseUtil.getInstance().executeSql(`ALTER TABLE ciphers ADD COLUMN ${column} TEXT`);
+        }
+      }
+    }
     // 组织数据随账户快照原子替换；旧库通过建新表升级。
     await DatabaseUtil.getInstance().executeSql(`CREATE TABLE IF NOT EXISTS ${DBTableName.ORGANIZATIONS} (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, wrapped_key TEXT, limit_item_deletion INTEGER
@@ -564,7 +557,6 @@ export class DatabaseUtil {
       }
     }
 
-    Logger.info('Database tables created successfully');
   }
 
   /**
@@ -573,6 +565,10 @@ export class DatabaseUtil {
    */
   async saveCipherToDatabase(cipher: Cipher) {
     try {
+      if (cipher.data) {
+        await this.saveOpaqueCipher(cipher);
+        return;
+      }
       const rows = this.buildCipherRows(cipher);
       await DatabaseUtil.getInstance().insertData(DBTableName.MAIN, rows.main);
       for (const row of rows.keys) { await DatabaseUtil.getInstance().insertData(DBTableName.KEYS, row); }
@@ -583,7 +579,6 @@ export class DatabaseUtil {
       for (const row of rows.fields) { await DatabaseUtil.getInstance().insertData(DBTableName.FIELDS, row); }
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to save cipher to database, error message: ${error.message}`);
       throw new Error(error.message);
     }
   }
@@ -662,6 +657,21 @@ export class DatabaseUtil {
     await this.insertCipherRows(store, upserts, checkCurrent);
   }
 
+  /** 一次提交整条目密文和条目密钥，避免读到不匹配的两代数据。 */
+  private async saveOpaqueCipher(cipher: Cipher): Promise<void> {
+    if (DatabaseUtil.transactionActive) {
+      throw new Error('Vault transaction is already active');
+    }
+    await this.beginTransaction();
+    try {
+      await this.applyCipherDelta([cipher], [], () => true);
+      await this.commitTransaction();
+    } catch (error) {
+      await this.rollBackTransaction();
+      throw error as Error;
+    }
+  }
+
   /** 按固定批次复用统一的字段映射与结果校验。 */
   private async insertCipherRows(store: relationalStore.RdbStore, ciphers: Cipher[],
     checkCurrent: () => void): Promise<void> {
@@ -717,7 +727,9 @@ export class DatabaseUtil {
       main: {
         id: cipher.id,
         type: cipher.type,
-        name: cipher.name,
+        name: cipher.data ? '' : cipher.name,
+        opaque_data: cipher.data || null,
+        opaque_attachments: cipher.data && cipher.attachments ? JSON.stringify(cipher.attachments) : null,
         favorite: cipher.favorite ? 1 : 0,
         edit: cipher.edit ? 1 : 0,
         folder_id: cipher.folderId || null,
@@ -725,13 +737,17 @@ export class DatabaseUtil {
         creation_date: cipher.creationDate,
         revision_date: cipher.revisionDate,
         deleted_date: cipher.deletedDate || null,
-        notes: cipher.notes || null,
+        archived_date: cipher.archivedDate || null,
+        notes: cipher.data ? null : cipher.notes || null,
         reprompt: cipher.reprompt
       },
       keys: [], logins: [], cards: [], identities: [], notes: [], fields: []
     };
     if (cipher.key) {
       rows.keys.push({ cipher_id: cipher.id, encrypted_key: cipher.key, encrypted_for: cipher.encryptedFor || null });
+    }
+    if (cipher.data) {
+      return rows;
     }
     if (cipher.login && cipher.type == CipherItemType.LOGIN) {
       rows.logins.push({
@@ -782,10 +798,16 @@ export class DatabaseUtil {
    */
   async updateCipherToDatabase(cipher: Cipher) {
     try {
+      if (cipher.data) {
+        await this.saveOpaqueCipher(cipher);
+        return;
+      }
       // 1. 更新主表数据
       const cipherData: relationalStore.ValuesBucket = {
         type: cipher.type,
         name: cipher.name,
+        opaque_data: null,
+        opaque_attachments: null,
         favorite: cipher.favorite ? 1 : 0,
         edit: cipher.edit ? 1 : 0,
         folder_id: cipher.folderId || null,
@@ -793,6 +815,7 @@ export class DatabaseUtil {
         creation_date: cipher.creationDate,
         revision_date: cipher.revisionDate,
         deleted_date: cipher.deletedDate || null,
+        archived_date: cipher.archivedDate || null,
         notes: cipher.notes || null,
         reprompt: cipher.reprompt
       };
@@ -909,10 +932,8 @@ export class DatabaseUtil {
         }
       }
 
-      Logger.info('Cipher updated successfully in database');
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to update cipher to database, error message: ${error.message}`);
       throw new Error(error.message);
     }
   }

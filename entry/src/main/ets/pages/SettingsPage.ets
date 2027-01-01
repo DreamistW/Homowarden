@@ -17,9 +17,8 @@ import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { formInfo, formProvider } from '@kit.FormKit';
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { CredentialStore } from '../utils/CredentialStore';
-import { Logger } from '@nzy/logger';
 import { AppToast } from '../utils/AppToast';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { GROUP_MOTION, GROUP_TRANSITION } from '../component/ListMotion';
@@ -35,6 +34,8 @@ import { VaultTransferDialog } from '../component/VaultTransferDialog';
 import { LocaleState } from '../localization/LocaleState';
 import { AppearanceUtil, InterfaceColor, InterfaceLanguage } from '../utils/AppearanceUtil';
 import { DebouncedSwitch } from '../component/DebouncedSwitch';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
 
 @Component
 export struct SettingsPage {
@@ -151,7 +152,6 @@ export struct SettingsPage {
       const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
       return info.versionName || $r('app.string.common_unknown');
     } catch (_) {
-      Logger.error('Failed to read installed application version');
       return $r('app.string.common_unknown');
     }
   }
@@ -445,11 +445,9 @@ export struct SettingsPage {
         uri: 'mailto:yume.w@outlook.com'
       };
       context.startAbility(want).catch((err: Error) => {
-        Logger.error(`Failed to open email. Error: ${err.message}`);
         AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_unknown'));
       });
     } catch (err) {
-      Logger.error(`Failed to open email. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_unknown'));
     }
   }
@@ -464,11 +462,9 @@ export struct SettingsPage {
       }
       const want: Want = { uri };
       context.startAbility(want).catch((err: Error) => {
-        Logger.error(`Failed to open website. Error: ${err.message}`);
         AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_website'));
       });
     } catch (err) {
-      Logger.error(`Failed to open website. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_website'));
     }
   }
@@ -487,7 +483,6 @@ export struct SettingsPage {
         }
       });
     } catch (err) {
-      Logger.error(`Failed to open desktop widget manager. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_open_widget_manager'));
     }
   }
@@ -499,20 +494,21 @@ export struct SettingsPage {
       await systemPasteboard.setData(pasteData);
       AppToast.show(this.getUIContext(), $r('app.string.share_copy_success'));
     } catch (err) {
-      Logger.error(`Failed to copy QQ group number. Error: ${JSON.stringify(err)}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.share_copy_failed'));
     }
   }
 
   // 旧版本没有自动解锁设置，缺省时保持关闭。
   loadBiometricAuthStatus() {
+    let feature = 'biometric';
     try {
       const preferences = DataPreferences.getInstance();
       this.biometricEnabled = preferences.getSync<number>(BIOMETRIC_AUTH, 0) === 1;
+      feature = 'biometric_auto_unlock';
       this.biometricAutoUnlock = this.biometricEnabled &&
         preferences.getSync<number>(BIOMETRIC_AUTO_UNLOCK, 0) === 1;
     } catch (err) {
-      Logger.error(`Failed to load biometric auth status. Error: ${JSON.stringify(err)}`);
+      this.reportBiometricSettingFailure(feature, 'load', DfxErrorCategory.STORAGE_ERROR, err as Object);
       this.biometricEnabled = false;
       this.biometricAutoUnlock = false;
     }
@@ -524,6 +520,7 @@ export struct SettingsPage {
       return false;
     }
     this.biometricSaving = true;
+    const feature = enabled === this.biometricEnabled ? 'biometric_auto_unlock' : 'biometric';
     try {
       const preferences = DataPreferences.getInstance();
       preferences.putSync(BIOMETRIC_AUTO_UNLOCK, enabled && autoUnlock ? 1 : 0);
@@ -539,12 +536,20 @@ export struct SettingsPage {
       await preferences.flushPromise();
       return true;
     } catch (error) {
+      this.reportBiometricSettingFailure(feature, 'save', DfxErrorCategory.STORAGE_ERROR, error as Object);
       this.loadBiometricAuthStatus();
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_save_failed'));
       return false;
     } finally {
       this.biometricSaving = false;
     }
+  }
+
+  private reportBiometricSettingFailure(feature: string, stage: string, err: DfxErrorCategory,
+    error: Object | null): void {
+    DfxManager.report('usage', 'security_setting_failed', {
+      feature: feature, stage: stage, err: err, sys_code: DfxManager.extractSysCode(error)
+    });
   }
 
   loadScreenCaptureProtectionStatus() {
@@ -557,11 +562,22 @@ export struct SettingsPage {
     try {
       const serverType = DataPreferences.getInstance().getSync<ServerType>(SERVER_TYPE_KEY);
       const serverAddress = DataPreferences.getInstance().getSync<string>(SERVER_ADDRESS_KEY);
+      DfxManager.setServerType(this.getDfxServerTypeLabel(serverType));
       this.serverAddressText = this.getServerAddressText(serverType, serverAddress);
-    } catch (err) {
-      Logger.error(`Failed to load server address. Error: ${JSON.stringify(err)}`);
+    } catch (_) {
       this.serverAddressText = SERVER_BASE_URL_US;
     }
+  }
+
+  /** 将持久化的服务器类型同步到 DFX 公共参数缓存。 */
+  private getDfxServerTypeLabel(serverType: ServerType): string {
+    if (serverType === ServerType.EU) {
+      return 'eu';
+    }
+    if (serverType === ServerType.SELF_HOSTED) {
+      return 'selfhost';
+    }
+    return 'us';
   }
 
   private handleLocaleRevision(): void {
@@ -579,7 +595,6 @@ export struct SettingsPage {
       // 通知已挂载的下拉框重新提交资源选项。
       LocaleState.notifyChanged();
     } catch (error) {
-      Logger.error(`Failed to change interface language: ${JSON.stringify(error)}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_save_failed'));
     } finally {
       this.appearanceChanging = false;
@@ -596,7 +611,6 @@ export struct SettingsPage {
       await AppearanceUtil.setColor(context, value);
       this.interfaceColor = value;
     } catch (error) {
-      Logger.error(`Failed to change interface color: ${JSON.stringify(error)}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_save_failed'));
     } finally {
       this.appearanceChanging = false;
@@ -647,6 +661,7 @@ export struct SettingsPage {
         retryCount++;
       }
       if (!randData) {
+        this.reportBiometricSettingFailure('biometric', 'authorize', DfxErrorCategory.OTHER, null);
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_biometric_start_failed'));
         this.biometricEnabling = false;
         return;
@@ -668,12 +683,10 @@ export struct SettingsPage {
 
       // 获取认证对象
       const userAuthInstance = userAuth.getUserAuthInstance(authParam, widgetParam);
-      Logger.info('get userAuth instance success');
 
       // 订阅认证结果
       userAuthInstance.on('result', {
         onResult: (result) => {
-          Logger.info('Biometric authentication callback received');
           // 结果监听为一次性订阅，及时解除可避免后续认证重复回调当前页面
           userAuthInstance.off('result');
           if (request !== this.biometricRequest || !this.biometricEnabling) { return; }
@@ -690,16 +703,17 @@ export struct SettingsPage {
             });
           } else {
             const error: LoginRequestError = { code: result.result };
+            if (result.result !== userAuth.UserAuthResultCode.CANCELED &&
+              result.result !== userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET) {
+              this.reportBiometricSettingFailure('biometric', 'authorize', DfxErrorCategory.AUTH_FAILED, error);
+            }
             AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.unlock_biometric_failed'));
           }
         }
       });
-      Logger.info('auth on success');
       userAuthInstance.start();
-      Logger.info('auth start success');
     } catch (error) {
-      const err = error as BusinessError;
-      Logger.error(`Failed to start biometric auth. Error: ${JSON.stringify(err)}`);
+      this.reportBiometricSettingFailure('biometric', 'authorize', DfxErrorCategory.OTHER, error as Object);
       this.biometricEnabling = false;
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.unlock_biometric_start_failed'));
     }
@@ -717,19 +731,16 @@ export struct SettingsPage {
       await VaultViewModel.prepareForLogout();
     } catch (error) {
       cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to prepare vault for logout: ${error}`);
     }
     // 注销只清除账户密码库和登录凭据；本机工具的历史不属于账户缓存。
     try {
       await DatabaseUtil.getInstance().clearVaultData();
     } catch (error) {
       cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to clear vault database during logout: ${error}`);
     }
     try {
       await CredentialStore.clear();
     } catch (error) {
-      Logger.error(`Failed to clear credentials during logout: ${error}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_storage'));
       return false;
     }
@@ -737,10 +748,8 @@ export struct SettingsPage {
       await WindowPrivacyUtil.applyForCurrentState();
     } catch (error) {
       cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to update window privacy during logout: ${error}`);
     }
     if (cleanupErrors.length > 0) {
-      Logger.error(`Logout completed with cleanup errors: ${cleanupErrors.join('; ')}`);
       AppErrorDialog.show(this.getUIContext(), $r('app.string.error_storage'));
       return false;
     }

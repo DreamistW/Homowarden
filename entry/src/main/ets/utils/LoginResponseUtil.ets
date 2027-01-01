@@ -1,4 +1,4 @@
-import { AccessTokenResponse } from '../model/AccessToken';
+import { AccessTokenResponse, AccountKeys } from '../model/AccessToken';
 import { KdfParameters } from '../model/Prelogin';
 import { KdfUtil } from './KdfUtil';
 
@@ -6,8 +6,21 @@ export interface LoginDecryptionMaterial {
   params: KdfParameters;
   encryptedUserKey: string;
   encryptedPrivateKey?: string;
+  accountKeys?: AccountKeys;
   source: string;
 }
+
+/** Durable discriminator for unlock/sync consumers; key material remains in USER_KEY. */
+export interface VaultCryptoSession {
+  version: 1 | 2;
+  userKeyAlgorithm: number;
+  userKeyId: string;
+  securityVersion: number;
+  accountKeys?: AccountKeys;
+}
+
+export const VAULT_CRYPTO_SESSION_KEY = 'vault_crypto_session';
+export const WRAPPED_USER_KEY_KEY = 'wrapped_user_key';
 
 export const PASSWORD_RESET_REQUIRED = 'password_reset_required';
 export const DECRYPTION_UNSUPPORTED = 'account_decryption_unsupported';
@@ -57,10 +70,14 @@ export class LoginResponseUtil {
         !LoginResponseUtil.isSupportedEncryptedString(privateKey))) {
       throw new Error(DECRYPTION_UNSUPPORTED);
     }
+    if (userKey.startsWith('7.') && !LoginResponseUtil.hasCompleteV2AccountState(accountKeys)) {
+      throw new Error(DECRYPTION_UNSUPPORTED);
+    }
     return {
       params: params,
       encryptedUserKey: userKey,
       encryptedPrivateKey: privateKey || undefined,
+      accountKeys: accountKeys ?? undefined,
       source: unlock ? 'modern' : 'legacy'
     };
   }
@@ -72,7 +89,21 @@ export class LoginResponseUtil {
   }
 
   private static isSupportedEncryptedString(value: string | null | undefined): boolean {
-    // 现有密码库支持 AES-256-CBC/HMAC 的 64 字节用户密钥，不能接受其他密钥格式。
-    return typeof value === 'string' && /^2\.[^|]+\|[^|]+\|[^|]+$/.test(value);
+    // Type 2 is legacy CBC-HMAC; type 7 is a COSE Encrypt0 envelope.
+    return typeof value === 'string' && (/^2\.[^|]+\|[^|]+\|[^|]+$/.test(value) ||
+      /^7\.[A-Za-z0-9+/]+={0,2}$/.test(value));
+  }
+
+  private static hasCompleteV2AccountState(accountKeys?: AccountKeys | null): boolean {
+    if (!accountKeys) return false;
+    const pair = accountKeys.publicKeyEncryptionKeyPair ?? accountKeys.PublicKeyEncryptionKeyPair;
+    const signature = accountKeys.signatureKeyPair ?? accountKeys.SignatureKeyPair;
+    const state = accountKeys.securityState ?? accountKeys.SecurityState;
+    return !!(pair && (pair.signedPublicKey ?? pair.SignedPublicKey) &&
+      (pair.wrappedPrivateKey ?? pair.WrappedPrivateKey) && (pair.publicKey ?? pair.PublicKey) &&
+      signature && (signature.wrappedSigningKey ?? signature.WrappedSigningKey) &&
+      (signature.verifyingKey ?? signature.VerifyingKey) &&
+      state && (state.securityState ?? state.SecurityState) &&
+      Number.isSafeInteger(state.securityVersion ?? state.SecurityVersion));
   }
 }

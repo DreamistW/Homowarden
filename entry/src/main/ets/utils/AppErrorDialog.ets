@@ -1,4 +1,3 @@
-import { Logger } from '@nzy/logger';
 import { ErrorMessageUtil } from './ErrorMessageUtil';
 
 interface InlineErrorTarget {
@@ -31,6 +30,11 @@ export class AppErrorDialog {
   static showError(uiContext: UIContext, error: Object | null | undefined, fallback: ResourceStr,
     includeSettingsHelp: boolean = true): void {
     AppErrorDialog.show(uiContext, ErrorMessageUtil.getDisplayMessage(uiContext, error, fallback), includeSettingsHelp);
+  }
+
+  /** 新建与编辑密码项共用本地化保存错误弹窗。 */
+  static showCipherSaveError(uiContext: UIContext, error: Object | null | undefined, fallback: ResourceStr): void {
+    AppErrorDialog.show(uiContext, ErrorMessageUtil.getCipherSaveDisplayMessage(uiContext, error, fallback));
   }
 
   /** 独立错误弹窗在详情之后补充日志求助入口，沿用当前界面语言。 */
@@ -71,7 +75,6 @@ export class AppErrorDialog {
         message: AppErrorDialog.messageWithHelp(uiContext, message, includeSettingsHelp),
         buttons: [{ text: $r('app.string.common_got_it'), color: '#2777DA', primary: true }]
       }).catch(() => {
-        Logger.error('Failed to display error dialog');
       }).finally(() => {
         AppErrorDialog.showing = false;
         AppErrorDialog.currentMessage = '';
@@ -84,7 +87,6 @@ export class AppErrorDialog {
       AppErrorDialog.showing = false;
       AppErrorDialog.currentMessage = '';
       AppErrorDialog.pending = [];
-      Logger.error('Failed to display error dialog');
     }
   }
 }

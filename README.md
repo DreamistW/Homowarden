@@ -125,12 +125,16 @@ Homowarden 是面向 HarmonyOS / OpenHarmony 的 Bitwarden 非官方客户端，
 
 ## 项目依赖
 
-- ArkTS / ArkUI / OpenHarmony API 23+
+- ArkTS / ArkUI / OpenHarmony API 26+
 - `@ohos/axios`：Bitwarden HTTP 接口
 - `@huozhiniao/argon2`：Argon2id 密钥派生
 - `@abner/datastore`：偏好设置存储
 - `@nzy/logger`：日志
 - ZBar 原生二维码解码（仅OpenHarmony）
+
+## OpenHarmony CI 工具链
+
+OpenHarmony 发布工作流使用 API 26（平台版本 26.0.0）公共 SDK 和 Linux x64 构建工具。SDK 来自华为云 OpenHarmony 7.0 Release 公共下载；Hvigor 与 OHPM 工具包来自华为云 `harmonyos/compiler/hvigor/26.0.0.621` (Beta)。脚本固定验证两个归档的 SHA-256，并在首次安装和缓存恢复后检查 SDK 元数据与工具文件。工作流通过 `actions/setup-node` 提供 Node.js 24。
 
 ## 注意事项
 

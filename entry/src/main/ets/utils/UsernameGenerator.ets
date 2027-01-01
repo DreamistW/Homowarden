@@ -1,7 +1,6 @@
 import { util } from '@kit.ArkTS';
 import { Context } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
 import { CryptoUtil } from './CryptoUtil';
 
 const TAG_LENGTH_MIN: number = 5;
@@ -53,7 +52,6 @@ export class UsernameGenerator {
       return UsernameGenerator.words === null ? [] : UsernameGenerator.words;
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to load wordlist: code=${error.code}, message=${error.message}`);
       UsernameGenerator.words = [];
       return UsernameGenerator.words;
     }

@@ -1,12 +1,14 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { CryptoUtil } from './CryptoUtil';
+import { BitwardenCose } from './BitwardenCose';
 
 /** Bitwarden Send URL 携带的随机种子长度；派生后的内容密钥为 64 字节。 */
 const SEND_SEED_BYTES = 16;
 /** Bitwarden Send 的密码验证值使用原始种子作为 PBKDF2 盐。 */
 const SEND_PASSWORD_ITERATIONS = 100000;
 const USER_KEY_BYTES = 64;
+const OCTET_STREAM_CONTENT = 42;
 const US_VAULT_URL = 'https://vault.bitwarden.com';
 const US_SEND_URL = 'https://send.bitwarden.com/#';
 
@@ -77,6 +79,17 @@ export class SendCodec {
   /** 用用户密钥包裹未经 UTF-8 或 Base64 转换的种子字节。 */
   static async wrapSeed(seed: Uint8Array, userKey: string): Promise<string> {
     SendCodec.assertSeedLength(seed);
+    const serializedKey = BitwardenCose.decodeBase64(userKey);
+    const isV2 = serializedKey.length !== USER_KEY_BYTES && BitwardenCose.isUserKeyMaterial(serializedKey);
+    serializedKey.fill(0);
+    if (isV2) {
+      const coseKey = BitwardenCose.userKey(userKey);
+      try {
+        return await BitwardenCose.sealString(seed, coseKey, OCTET_STREAM_CONTENT);
+      } finally {
+        coseKey.secret.fill(0);
+      }
+    }
     const base64 = new util.Base64Helper();
     const key = base64.decodeSync(userKey);
     const encKey = key.slice(0, 32);
@@ -98,6 +111,28 @@ export class SendCodec {
 
   /** 校验用户密钥的 MAC 后读取种子；拒绝错误长度和篡改。 */
   static async unwrapSeed(wrappedSeed: string, userKey: string): Promise<Uint8Array> {
+    if (wrappedSeed.startsWith('7.')) {
+      const serializedKey = BitwardenCose.decodeBase64(userKey);
+      if (serializedKey.length === USER_KEY_BYTES || !BitwardenCose.isUserKeyMaterial(serializedKey)) {
+        serializedKey.fill(0);
+        throw new Error('send_key_invalid');
+      }
+      serializedKey.fill(0);
+      const coseKey = BitwardenCose.userKey(userKey);
+      try {
+        const seed = await BitwardenCose.openString(wrappedSeed, coseKey, OCTET_STREAM_CONTENT);
+        if (seed.length !== SEND_SEED_BYTES) {
+          seed.fill(0);
+          throw new Error('send_key_invalid');
+        }
+        return seed;
+      } finally {
+        coseKey.secret.fill(0);
+      }
+    }
+    if (!wrappedSeed.startsWith('2.')) {
+      throw new Error('send_key_invalid');
+    }
     const base64 = new util.Base64Helper();
     const key = base64.decodeSync(userKey);
     const encKey = key.slice(0, 32);

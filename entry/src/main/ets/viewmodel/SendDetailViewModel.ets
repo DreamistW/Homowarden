@@ -1,4 +1,4 @@
-import { SendDetail, SendDraft } from '../model/SendModels';
+import { SendDetail, SendDraft, SendEditVersion } from '../model/SendModels';
 import { SendService } from '../utils/SendService';
 
 /** 文本与文件 Send 详情的读写封装，由页面管理显示状态。 */
@@ -24,9 +24,9 @@ export class SendDetailViewModel {
   }
 
   /** 空 id 表示新建；成功后由调用方通知列表刷新。 */
-  async save(id: string, draft: SendDraft, expectedRevision: string | null): Promise<boolean> {
+  async save(id: string, draft: SendDraft, expectedVersion: SendEditVersion | null): Promise<boolean> {
     try {
-      await SendService.save(id, draft, expectedRevision);
+      await SendService.save(id, draft, expectedVersion);
       this.lastError = null;
       return true;
     } catch (error) {

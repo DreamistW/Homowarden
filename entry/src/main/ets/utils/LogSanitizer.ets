@@ -6,7 +6,7 @@
 export class LogSanitizer {
   static sanitize(content: string): string {
     let sanitized = content;
-    sanitized = sanitized.replace(/"(masterKeyWrappedUserKey)"\s*:\s*"[^"]*"/gi, '"$1":"[REDACTED]"');
+    sanitized = sanitized.replace(/"(masterKeyWrappedUserKey)"\s*:\s*"(?:\\.|[^"\\])*"/gi, '"$1":"[REDACTED]"');
     sanitized = sanitized.replace(/(masterKeyWrappedUserKey)(\s*[:=]\s*)(["']?)[^\s,&}"']+/gi,
       '$1$2$3[REDACTED]');
 
@@ -19,11 +19,11 @@ export class LogSanitizer {
       '[REDACTED_SEND_URI]');
     sanitized = sanitized.replace(/Bearer\s+[^\s,"'}]+/gi, 'Bearer [REDACTED]');
     sanitized = sanitized.replace(
-      /"(password|masterPasswordHash|username|email|deviceIdentifier|deviceName|access_token|refresh_token|token|twoFactorToken|newDeviceOtp|ssoEmail2faSessionToken|secret|key|privateKey|wrappedPrivateKey|MasterKeyEncryptedUserKey|salt|authorization|cookie)"\s*:\s*"[^"]*"/gi,
+      /"(password|masterPasswordHash|username|email|deviceIdentifier|deviceName|access_token|refresh_token|token|twoFactorToken|newDeviceOtp|ssoEmail2faSessionToken|otp|passcode|secret|key|privateKey|wrappedPrivateKey|MasterKeyEncryptedUserKey|salt|authorization|cookie)"\s*:\s*(?:"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/gi,
       '"$1":"[REDACTED]"'
     );
     sanitized = sanitized.replace(
-      /(password|masterPasswordHash|username|email|deviceIdentifier|deviceName|access_token|refresh_token|token|twoFactorToken|newDeviceOtp|ssoEmail2faSessionToken|secret|key|privateKey|wrappedPrivateKey|MasterKeyEncryptedUserKey|salt|authorization|cookie)(\s*[:=]\s*)(["']?)[^\s,&}"']+/gi,
+      /\b(password|masterPasswordHash|username|email|deviceIdentifier|deviceName|access_token|refresh_token|token|twoFactorToken|newDeviceOtp|ssoEmail2faSessionToken|otp|passcode|secret|key|privateKey|wrappedPrivateKey|MasterKeyEncryptedUserKey|salt|authorization|cookie)(\s*[:=]\s*)(["']?)[^\s,&}"']+/gi,
       '$1$2$3[REDACTED]'
     );
 
@@ -32,8 +32,7 @@ export class LogSanitizer {
     sanitized = sanitized.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi,
       '[REDACTED_ID]');
     sanitized = sanitized.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]');
-    sanitized = sanitized.replace(/(https:\/\/)[^\/\s"'?]+/gi, '$1[REDACTED_HOST]');
-    sanitized = sanitized.replace(/(http:\/\/)[^\/\s"'?]+/gi, '$1[REDACTED_HOST]');
+    sanitized = sanitized.replace(/https?:\/\/[^\s"'<>]+/gi, '[URL]');
     sanitized = sanitized.replace(/\/data\/storage\/[^\s,"'}]+/gi, '[REDACTED_PATH]');
 
     // 最后兜底遮盖疑似编码凭据；短错误码、计数和普通英文单词不会命中。

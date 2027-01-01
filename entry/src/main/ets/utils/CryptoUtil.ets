@@ -2,8 +2,10 @@ import { taskpool, util } from '@kit.ArkTS';
 import { deriveArgon2 } from './Argon2Task';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
 import { KdfParameters } from '../model/Prelogin';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory } from '../dfx/DfxErrorCategory';
+import { BitwardenCose } from './BitwardenCose';
 
 /**
  * 加密工具类
@@ -133,17 +135,30 @@ export class CryptoUtil {
       // 进程内串行派生，避免多个大内存 KDF 同时运行；绝不降低服务端参数。
       const previous = CryptoUtil.argonQueue;
       const computation = previous.then(async (): Promise<string> => {
+        const startedAt: number = Date.now();
         const task = new taskpool.Task(deriveArgon2, passwordBuffer, taskSalt,
           iterations, memory, parallelism, keyLen);
         // 默认会转移 ArrayBuffer；显式复制才能在两端分别清零。
         task.setTransferList([]);
-        return await taskpool.execute(task) as string;
+        const result: string = await taskpool.execute(task) as string;
+        DfxManager.report('crypto', 'kdf_duration', {
+          ms: Math.max(0, Date.now() - startedAt),
+          iters: iterations
+        });
+        return result;
       });
       CryptoUtil.argonQueue = computation.then(() => {}, () => {});
       return await computation;
     } catch (error) {
       // TaskPool 序列化异常时会添加 Error 前缀，在边界恢复稳定的业务错误码。
-      if ((error as Error).message?.includes('argon2_resources_unavailable')) {
+      const message: string = (error as Error).message ?? '';
+      const category: DfxErrorCategory = message.includes('argon2_resources_unavailable') ?
+        DfxErrorCategory.ACCESS_RESTRICTED : DfxErrorCategory.DECRYPTION_FAILED;
+      DfxManager.report('crypto', 'kdf_error', {
+        err: String(category),
+        sys_code: DfxManager.extractSysCode(error as Object)
+      });
+      if (message.includes('argon2_resources_unavailable')) {
         throw new Error('argon2_resources_unavailable');
       }
       throw new Error('Argon2 computation failed');
@@ -166,7 +181,6 @@ export class CryptoUtil {
       return symKey;
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to generate symmetric key, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -200,7 +214,6 @@ export class CryptoUtil {
       return new util.Base64Helper().encodeToStringSync(decryptedData.data);
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to decrypt, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -241,7 +254,6 @@ export class CryptoUtil {
       return difference === 0;
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to verify HMAC, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -256,7 +268,14 @@ export class CryptoUtil {
     if (cipherText == null || cipherText === '') {
       return '';
     }
+    // COSE 文本依赖已验证的类型化密钥与受保护内容类型。
+    if (cipherText.startsWith('7.')) {
+      const key = BitwardenCose.userKey(symKey);
+      const padded = await BitwardenCose.openString(cipherText, key, BitwardenCose.TEXT_CONTENT);
+      return new util.TextDecoder().decodeToString(BitwardenCose.unpad(padded));
+    }
     const keyBytes = new util.Base64Helper().decodeSync(symKey);
+    CryptoUtil.requireLegacyKey(keyBytes);
     // MAC验证
     const macKeyBytes = keyBytes.slice(32);
     try {
@@ -268,7 +287,6 @@ export class CryptoUtil {
       throw new Error('MAC verification failed');
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to decrypt, error message: ${error.message}`);
       throw new Error(`Failed to decrypt: ${error.message}`);
     }
   }
@@ -277,22 +295,40 @@ export class CryptoUtil {
     if (!cipherKey) {
       return symKey;
     }
+    if (cipherKey.startsWith('7.')) {
+      return BitwardenCose.unwrapItemKey(cipherKey, BitwardenCose.userKey(symKey));
+    }
     const keyBytes = new util.Base64Helper().decodeSync(symKey);
+    CryptoUtil.requireLegacyKey(keyBytes);
     const macResult = await CryptoUtil.verifyHMAC(cipherKey, keyBytes.slice(32));
     if (!macResult) {
       throw new Error('Cipher key MAC verification failed');
     }
     const decryptedKey = await CryptoUtil.decryptAESCBC(cipherKey, keyBytes.slice(0, 32));
-    if (!decryptedKey || new util.Base64Helper().decodeSync(decryptedKey).length !== 64) {
+    if (!decryptedKey) {
       throw new Error('Invalid cipher key length');
+    }
+    if (new util.Base64Helper().decodeSync(decryptedKey).length !== 64) {
+      // 旧式包裹也能携带经过 MAC 验证的 COSE 密钥。
+      BitwardenCose.userKey(decryptedKey);
     }
     return decryptedKey;
   }
 
   /** 验证主密钥包裹的用户密钥；完整校验 MAC 与解密长度后才允许保存登录状态。 */
   static async decryptUserKey(encryptedUserKey: string, masterKey: string): Promise<string> {
+    const userKeyBytes = await CryptoUtil.decryptUserKeyBytes(encryptedUserKey, masterKey);
+    if (userKeyBytes.length !== 64) {
+      userKeyBytes.fill(0);
+      throw new Error('Unsupported user key length');
+    }
+    return new util.Base64Helper().encodeToStringSync(userKeyBytes);
+  }
+
+  /** Authenticates a type-2 master-key envelope and returns its raw plaintext bytes. */
+  static async decryptUserKeyBytes(encryptedUserKey: string, masterKey: string): Promise<Uint8Array> {
     const masterKeyBytes = new util.Base64Helper().decodeSync(masterKey);
-    if (masterKeyBytes.length !== 32 || !encryptedUserKey.startsWith('2.')) {
+    if (masterKeyBytes.length !== 32 || !/^2\.[^|]+\|[^|]+\|[^|]+$/.test(encryptedUserKey)) {
       throw new Error('Unsupported user key format');
     }
     const encKey = await CryptoUtil.deriveKeyHKDF(masterKeyBytes, 'enc');
@@ -302,10 +338,8 @@ export class CryptoUtil {
       throw new Error('User key MAC verification failed');
     }
     const userKey = await CryptoUtil.decryptAESCBC(encryptedUserKey, helper.decodeSync(encKey));
-    if (!userKey || helper.decodeSync(userKey).length !== 64) {
-      throw new Error('Unsupported user key length');
-    }
-    return userKey;
+    if (!userKey) throw new Error('Unsupported user key length');
+    return helper.decodeSync(userKey);
   }
 
   // Base64字符串解码
@@ -337,7 +371,6 @@ export class CryptoUtil {
       return new util.Base64Helper().encodeToStringSync(cipherData.data);
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to encrypt, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -373,7 +406,6 @@ export class CryptoUtil {
       return new util.Base64Helper().encodeToStringSync(macResult.data);
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to generate HMAC, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -389,11 +421,18 @@ export class CryptoUtil {
     if (plainText.length === 0) {
       return '';
     }
+    const keyBytes = new util.Base64Helper().decodeSync(key);
+    if (keyBytes.length !== 64) {
+      const coseKey = BitwardenCose.userKey(key);
+      const plain = new util.TextEncoder().encodeInto(plainText);
+      const padded = BitwardenCose.pad(plain, 32 * (Math.floor(plain.length / 32) + 1));
+      return BitwardenCose.sealString(padded, coseKey, BitwardenCose.TEXT_CONTENT);
+    }
     try {
       // 生成随机IV
       const iv = await CryptoUtil.generateRandom(16);
       // 转换密钥
-      const keyBytes = new util.Base64Helper().decodeSync(key);
+      CryptoUtil.requireLegacyKey(keyBytes);
       const encKey = keyBytes.slice(0, 32);
       const macKey = keyBytes.slice(32);
       // 执行加密
@@ -406,7 +445,6 @@ export class CryptoUtil {
       return `2.${ivStr}|${cipherText}|${hmac}`;
     } catch (err) {
       const error = err as BusinessError;
-      Logger.error(`Failed to encrypt field, error message: ${error.message}`);
       throw new Error(err);
     }
   }
@@ -425,5 +463,10 @@ export class CryptoUtil {
     let mdResult = await md.digest();
     // Bitwarden URI 校验和是 SHA-256 摘要字节的 Base64。
     return new util.Base64Helper().encodeToStringSync(mdResult.data);
+  }
+
+  /** V1 field/cipher-key paths split a composite 64-byte CBC-HMAC key. */
+  private static requireLegacyKey(keyBytes: Uint8Array): void {
+    if (keyBytes.length !== 64) throw new Error('V1 operation requires a 64-byte user key');
   }
 }

@@ -59,3 +59,16 @@
 # Local test runners and live-device test bridges.
 /scripts/test-*
 /scripts/CipherMatrixBridge.ets
+
+# Offline regression tests for the OpenHarmony port.
+!/scripts/test-bitwarden-account-crypto.cjs
+!/scripts/test-bitwarden-cipher-blob.cjs
+!/scripts/test-cipher-empty-values.cjs
+!/scripts/test-cipher-menu-delete.cjs
+!/scripts/test-cipher-route-state.cjs
+!/scripts/test-dfx-local-archive.cjs
+!/scripts/test-fido-ctap.cjs
+!/scripts/test-fido-nfc-apdu.cjs
+!/scripts/test-security-key-two-factor.cjs
+!/scripts/test-send-api-errors.cjs
+!/scripts/test-send-edit-conflict.cjs

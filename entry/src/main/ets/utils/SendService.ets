@@ -1,13 +1,17 @@
 import {
-  SendDetail, SendDraft, SendJson, SendLocalFile, SendPreparedFile, SendSummary, SendType, SendWriteRequest
+  SendDetail, SendDraft, SendEditVersion, SendJson, SendLocalFile, SendPreparedFile, SendSummary, SendType,
+  SendWriteRequest
 } from '../model/SendModels';
 import { SendApi, SendApiSession } from '../network/SendApi';
-import { MASTER_KEY, USER_KEY } from './Constants';
+import { DEVICE_LOGIN_USER_KEY, MASTER_KEY, USER_KEY } from './Constants';
+import { VaultCredentialKey } from './VaultCredentialKey';
 import { CredentialStore } from './CredentialStore';
 import { CryptoUtil } from './CryptoUtil';
 import { LocaleUtil } from '../localization/LocaleUtil';
 import { SendCodec } from './SendCodec';
 import { SendFileSource } from './SendFileSource';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 
 /** 官方云与 Vaultwarden 共用的 Send 认证值和请求限制。 */
 const PASSWORD_AUTH = 1;
@@ -48,95 +52,117 @@ export class SendService {
     const api = await SendApi.open();
     const item = await api.get(id);
     const detail = await SendService.decrypt(item, await SendService.userKey(api), true);
+    try {
+      detail.editVersion = await SendService.editVersion(item);
+      detail.editable = detail.editable && detail.editVersion !== null;
+    } catch (_) {
+      detail.editVersion = null;
+      detail.editable = false;
+    }
     api.assertCurrent();
     return detail;
   }
 
   /** 新建生成独立种子，编辑复用原有种子以保持链接有效。 */
-  static async save(id: string, draft: SendDraft, expectedRevision: string | null): Promise<void> {
-    SendService.validateDraft(draft);
-    const api = await SendApi.open();
-    const existing = id.length > 0 ? await api.get(id) : null;
-    if (existing) {
-      SendService.assertRevision(existing, expectedRevision);
-      if (existing.type !== draft.type) {
-        throw new Error('send_changed');
-      }
-    }
-    const userKey = await SendService.userKey(api);
-    const wrapped = existing ? SendService.editableKey(existing) : '';
-    const seed = existing ? await SendCodec.unwrapSeed(wrapped, userKey) : await SendCodec.createSeed();
+  static async save(id: string, draft: SendDraft, expectedVersion: SendEditVersion | null): Promise<void> {
+    const shouldReportCreate: boolean = id.length === 0;
+    const action = draft.type === SendType.FILE ? 'create_file' : 'create_text';
+    const sizeKb = draft.type === SendType.FILE && draft.file ? Math.ceil(draft.file.size / 1024) : 0;
     try {
-      const key = await SendCodec.deriveKey(seed);
-      const name = await CryptoUtil.encryptField(draft.name, key);
-      const text = draft.type === SendType.TEXT ? await CryptoUtil.encryptField(draft.text, key) : '';
-      const notes = await CryptoUtil.encryptField(draft.notes, key);
-      if (name.length > MAX_FIELD_LENGTH || text.length > MAX_FIELD_LENGTH || notes.length > MAX_FIELD_LENGTH) {
-        throw new Error('send_limit');
-      }
-      const existingPassword = existing?.password ?? null;
-      const wasProtected = existing ? SendService.hasPassword(existing) : false;
-      const removePassword = draft.removePassword && wasProtected;
-      const password = draft.newPassword === null ? null : await SendCodec.derivePasswordProof(draft.newPassword, seed);
-      const body: SendWriteRequest = {
-        type: draft.type,
-        authType: removePassword ? NO_AUTH : SendService.writeAuthType(api, wasProtected, password !== null),
-        emails: null,
-        password,
-        name,
-        notes: notes || null,
-        text: draft.type === SendType.TEXT ? { text: text || null, hidden: draft.hideText } : null,
-        file: null,
-        key: existing ? wrapped : await SendCodec.wrapSeed(seed, userKey),
-        maxAccessCount: draft.maxAccessCount,
-        disabled: existing?.disabled ?? false,
-        hideEmail: draft.hideEmail,
-        expirationDate: draft.expirationDate,
-        deletionDate: draft.deletionDate
-      };
+      SendService.validateDraft(draft);
+      const api = await SendApi.open();
+      const existing = id.length > 0 ? await api.get(id) : null;
+      let acceptedVersion: SendEditVersion | null = null;
       if (existing) {
-        // 上游 PUT 没有条件写入，缩短从确认权限到写入的窗口并拒绝已观察到的并发修改。
-        const current = await api.get(id);
-        SendService.assertRevision(current, expectedRevision);
-        if (SendService.editableKey(current) !== wrapped || (current.password ?? null) !== existingPassword ||
-          SendService.hasPassword(current) !== wasProtected) {
+        await SendService.assertEditVersion(existing, expectedVersion);
+        acceptedVersion = await SendService.editVersion(existing);
+        if (existing.type !== draft.type) {
           throw new Error('send_changed');
-        }
-        // 按提交前的服务器快照判断续期，避免编辑期间跨过删除时间或误启用普通停用项。
-        const now = Date.now();
-        const deletion = Date.parse(SendService.utcDate(current.deletionDate) ?? '');
-        if (!Number.isFinite(deletion) || deletion <= now) {
-          throw new Error('send_changed');
-        }
-        const renewing = Date.parse(SendService.utcDate(current.expirationDate) ?? '') <= now;
-        if (renewing) {
-          SendService.validateDraft(draft);
-          body.disabled = false;
-        }
-        const updated = await api.update(id, body);
-        if (!SendService.matchesPrivacyOptions(updated, body) ||
-          (renewing && !SendService.matchesRenewal(updated, body.expirationDate))) {
-          throw new Error('send_response_invalid');
-        }
-        if (removePassword) {
-          await SendService.confirmPasswordRemoval(api, id, wrapped, updated);
-        } else if ((password !== null && (!updated.password || updated.password === existingPassword)) ||
-          (password === null && wasProtected && !SendService.hasPassword(updated))) {
-          throw new Error('send_password_not_saved');
-        }
-      } else if (draft.type === SendType.FILE) {
-        if (!draft.file) {
-          throw new Error('send_file_required');
-        }
-        await SendService.createFile(api, body, draft.file, key);
-      } else {
-        const created = await api.create(body);
-        if (!SendService.matchesPrivacyOptions(created, body) || (password !== null && !created.password)) {
-          throw new Error('send_create_unknown');
         }
       }
-    } finally {
-      seed.fill(0);
+      const userKey = await SendService.userKey(api);
+      const wrapped = existing ? SendService.editableKey(existing) : '';
+      const seed = existing ? await SendCodec.unwrapSeed(wrapped, userKey) : await SendCodec.createSeed();
+      try {
+        const key = await SendCodec.deriveKey(seed);
+        const name = await CryptoUtil.encryptField(draft.name, key);
+        const text = draft.type === SendType.TEXT ? await CryptoUtil.encryptField(draft.text, key) : '';
+        const notes = await CryptoUtil.encryptField(draft.notes, key);
+        if (name.length > MAX_FIELD_LENGTH || text.length > MAX_FIELD_LENGTH || notes.length > MAX_FIELD_LENGTH) {
+          throw new Error('send_limit');
+        }
+        const existingPassword = existing?.password ?? null;
+        const wasProtected = existing ? SendService.hasPassword(existing) : false;
+        const removePassword = draft.removePassword && wasProtected;
+        const password = draft.newPassword === null ? null : await SendCodec.derivePasswordProof(draft.newPassword, seed);
+        const body: SendWriteRequest = {
+          type: draft.type,
+          authType: removePassword ? NO_AUTH : SendService.writeAuthType(api, wasProtected, password !== null),
+          emails: null,
+          password,
+          name,
+          notes: notes || null,
+          text: draft.type === SendType.TEXT ? { text: text || null, hidden: draft.hideText } : null,
+          file: null,
+          key: existing ? wrapped : await SendCodec.wrapSeed(seed, userKey),
+          maxAccessCount: draft.maxAccessCount,
+          disabled: existing?.disabled ?? false,
+          hideEmail: draft.hideEmail,
+          expirationDate: draft.expirationDate,
+          deletionDate: draft.deletionDate
+        };
+        if (existing) {
+          // 上游 PUT 没有条件写入，缩短从确认权限到写入的窗口并拒绝已观察到的并发修改。
+          const current = await api.get(id);
+          await SendService.assertEditVersion(current, acceptedVersion);
+          if (SendService.editableKey(current) !== wrapped || (current.password ?? null) !== existingPassword ||
+            SendService.hasPassword(current) !== wasProtected) {
+            throw new Error('send_changed');
+          }
+          // 按提交前的服务器快照判断续期，避免编辑期间跨过删除时间或误启用普通停用项。
+          const now = Date.now();
+          const deletion = Date.parse(SendService.utcDate(current.deletionDate) ?? '');
+          if (!Number.isFinite(deletion) || deletion <= now) {
+            throw new Error('send_changed');
+          }
+          const renewing = Date.parse(SendService.utcDate(current.expirationDate) ?? '') <= now;
+          if (renewing) {
+            SendService.validateDraft(draft);
+            body.disabled = false;
+          }
+          const updated = await api.update(id, body);
+          if (!SendService.matchesPrivacyOptions(updated, body) ||
+            (renewing && !SendService.matchesRenewal(updated, body.expirationDate))) {
+            throw new Error('send_response_invalid');
+          }
+          if (removePassword) {
+            await SendService.confirmPasswordRemoval(api, id, wrapped, updated);
+          } else if ((password !== null && (!updated.password || updated.password === existingPassword)) ||
+            (password === null && wasProtected && !SendService.hasPassword(updated))) {
+            throw new Error('send_password_not_saved');
+          }
+        } else if (draft.type === SendType.FILE) {
+          if (!draft.file) {
+            throw new Error('send_file_required');
+          }
+          await SendService.createFile(api, body, draft.file, key);
+        } else {
+          const created = await api.create(body);
+          if (!SendService.matchesPrivacyOptions(created, body) || (password !== null && !created.password)) {
+            throw new Error('send_create_unknown');
+          }
+        }
+      } finally {
+        seed.fill(0);
+      }
+      if (shouldReportCreate) {
+        SendService.reportResult(action, 'ok', null, sizeKb);
+      }
+    } catch (error) {
+      if (shouldReportCreate) {
+        SendService.reportResult(action, 'fail', error as Object, sizeKb);
+      }
+      throw error as Error;
     }
   }
 
@@ -174,6 +200,51 @@ export class SendService {
     if (!SendService.isEditable(result) || SendService.hasPassword(result)) {
       throw new Error('send_password_not_removed');
     }
+  }
+
+  /** 只允许 accessCount 增长造成 revisionDate 改变；其他服务端字段必须保持逐字节相同。 */
+  private static async assertEditVersion(item: SendJson, expected: SendEditVersion | null): Promise<void> {
+    if (!expected || !expected.revision || !Number.isInteger(expected.accessCount) ||
+      expected.accessCount < 0 || !expected.fingerprint || !item.revisionDate) {
+      throw new Error('send_changed');
+    }
+    const fingerprint = await SendService.contentFingerprint(item);
+    const count = SendService.accessCount(item);
+    const countKnown = Number.isInteger(item.accessCount) && (item.accessCount as number) >= 0;
+    if (fingerprint !== expected.fingerprint || count < expected.accessCount ||
+      (!expected.accessCountKnown || !countKnown ? item.revisionDate !== expected.revision :
+        (item.revisionDate !== expected.revision && count === expected.accessCount))) {
+      throw new Error('send_changed');
+    }
+  }
+
+  /** 规范化所有影响 Send PUT 的字段；原值只进入摘要，不离开服务层。 */
+  private static async contentFingerprint(item: SendJson): Promise<string> {
+    const emails: string[] | string | null = Array.isArray(item.emails) ?
+      item.emails.slice().sort() : (item.emails ?? null);
+    const canonical = JSON.stringify([
+      item.id ?? null, item.accessId ?? null, item.type ?? null, item.key ?? null,
+      item.name ?? null, item.text?.text ?? null, item.text?.hidden ?? null, item.notes ?? null,
+      item.file?.id ?? null, item.file?.fileName ?? null, item.file?.size ?? null, item.file?.sizeName ?? null,
+      item.disabled ?? null, item.hideEmail ?? null, item.maxAccessCount ?? null,
+      item.expirationDate ?? null, item.deletionDate ?? null, item.deletedDate ?? null,
+      item.password ?? null, item.authType ?? null, emails
+    ]);
+    return await CryptoUtil.doSha256(canonical);
+  }
+
+  private static accessCount(item: SendJson): number {
+    const count = item.accessCount;
+    return Number.isInteger(count) && (count as number) >= 0 ? count as number : 0;
+  }
+
+  private static async editVersion(item: SendJson): Promise<SendEditVersion | null> {
+    if (!item.revisionDate || !SendService.isEditable(item)) {
+      return null;
+    }
+    return { revision: item.revisionDate, accessCount: SendService.accessCount(item),
+      accessCountKnown: Number.isInteger(item.accessCount) && (item.accessCount as number) >= 0,
+      fingerprint: await SendService.contentFingerprint(item) };
   }
 
   /** 先读入并加密，再预留服务端记录；上传结果不确认时不自动重发。 */
@@ -258,8 +329,30 @@ export class SendService {
 
   /** 删除仅要求账号归属正确，无须解密条目。 */
   static async remove(id: string): Promise<void> {
-    const api = await SendApi.open();
-    await api.remove(id);
+    try {
+      const api = await SendApi.open();
+      await api.remove(id);
+      SendService.reportResult('delete', 'ok', null, 0);
+    } catch (error) {
+      SendService.reportResult('delete', 'fail', error as Object, 0);
+      throw error as Error;
+    }
+  }
+
+  /** 上报固定 Send 结果枚举，事件失败不得改变保存或删除结果。 */
+  private static reportResult(action: string, result: string, error: Object | null, sizeKb: number): void {
+    try {
+      const errorMessage = error === null ? '' : ((error as Error).message ?? '');
+      const category = result === 'ok' ? DfxErrorCategory.NONE : DfxErrorClassifier.fromSendCode(errorMessage);
+      DfxManager.report('send', 'send_result', {
+        action: action,
+        result: result,
+        err: String(category),
+        size_kb: Number.isFinite(sizeKb) ? Math.max(0, sizeKb) : 0
+      });
+    } catch (_) {
+      // 埋点失败不能改变 Send 业务结果。
+    }
   }
 
   /** 用户主动复制时即时构造链接，不缓存 URL 或种子。 */
@@ -282,8 +375,14 @@ export class SendService {
   private static async userKey(api: SendApiSession): Promise<string> {
     api.assertCurrent();
     const session = CredentialStore.sessionSync();
-    const key = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
+    const key = await VaultCredentialKey.resolve(session.values);
     api.assertCurrent();
+    const current = CredentialStore.sessionSync();
+    if (current.owner !== session.owner || current.values[USER_KEY] !== session.values[USER_KEY] ||
+      current.values[MASTER_KEY] !== session.values[MASTER_KEY] ||
+      current.values[DEVICE_LOGIN_USER_KEY] !== session.values[DEVICE_LOGIN_USER_KEY]) {
+      throw new Error('send_session_changed');
+    }
     return key;
   }
 
@@ -349,6 +448,7 @@ export class SendService {
       fileSizeName: '',
       hasPassword: SendService.hasPassword(item),
       revisionDate: item.revisionDate ?? null,
+      editVersion: null,
       disabled: item.disabled === true,
       accessCount: item.accessCount ?? 0,
       maxAccessCount: item.maxAccessCount ?? null,

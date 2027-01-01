@@ -68,6 +68,9 @@ export class LoginErrorUtil {
     if (fields && Object.keys(fields).some((field: string) => field.trim().length > 0)) {
       return AppTextKey.INPUT_INVALID;
     }
+    if (/\b(?:the )?(?:account|user) (?:does not exist|not found)\b/.test(message)) {
+      return AppTextKey.ACCOUNT_NOT_FOUND;
+    }
     if (message.includes('verify your email')) {
       return AppTextKey.EMAIL_UNVERIFIED;
     }

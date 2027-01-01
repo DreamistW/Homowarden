@@ -15,7 +15,6 @@ import {
   CreateCipherInOrganizationRequest,
   VaultSyncResponse
 } from '../model/CipherModels';
-import { Logger } from '@nzy/logger';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { SessionTokenUtil } from '../utils/SessionTokenUtil';
 import { LoginRequestError } from '../model/LoginError';
@@ -76,7 +75,7 @@ export async function getAllCiphers(progress?: VaultSyncProgress): Promise<Vault
     }
     return snapshot;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to sync vault: ' + ErrorMessageUtil.getMessage(error as Object));
+
     return Promise.reject(error);
   });
 }
@@ -127,7 +126,7 @@ export async function getCipherById(id: string): Promise<Cipher> {
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to fetch cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -154,7 +153,7 @@ export async function createCipher(cipher: Cipher): Promise<Cipher> {
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to create cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -236,7 +235,7 @@ export async function updateCipher(id: string, cipher: Cipher): Promise<Cipher> 
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to update cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -255,7 +254,7 @@ export async function updateCipherPartial(id: string, request: CipherPartialRequ
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to update cipher item partially: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -275,7 +274,7 @@ export async function moveCipherToRecycler(id: string): Promise<void> {
   }).then(() => {
     return;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to recycle cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -295,7 +294,7 @@ export async function deleteCipher(id: string): Promise<void> {
   }).then(() => {
     return;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to delete cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -316,7 +315,7 @@ export async function restoreCipher(id: string): Promise<Cipher> {
   }).then((response: AxiosResponse<Cipher>) => {
     return response.data;
   }).catch((error: BusinessError) => {
-    Logger.error('Failed to update cipher item: ' + error.message);
+
     return Promise.reject(error);
   });
 }
@@ -325,6 +324,39 @@ export async function restoreCipher(id: string): Promise<Cipher> {
 // 按协议字段显式映射，避免误处理 type、match、linkedId、布尔值和日期等元数据。
 function buildCipherJsonRequest(cipher: Cipher, includeLastKnownRevisionDate: boolean,
   userId: string): CipherJsonRequest {
+  if (cipher.data) {
+    // 整条目写入只发送密封数据和外层元数据。
+    if (!cipher.key || !cipher.encryptedByKeyId || cipher.organizationId) {
+      throw new Error('Invalid encrypted cipher blob');
+    }
+    return {
+      data: cipher.data,
+      encryptedByKeyId: cipher.encryptedByKeyId,
+      name: null,
+      notes: null,
+      login: null,
+      identity: null,
+      card: null,
+      secureNote: null,
+      sshKey: null,
+      bankAccount: null,
+      driversLicense: null,
+      passport: null,
+      fields: null,
+      passwordHistory: null,
+      attachments2: buildAttachmentRequests(cipher.attachments2),
+      type: cipher.type,
+      favorite: cipher.favorite,
+      reprompt: cipher.reprompt,
+      folderId: cipher.folderId,
+      organizationId: null,
+      key: cipher.key,
+      archivedDate: cipher.archivedDate || null,
+      lastKnownRevisionDate: includeLastKnownRevisionDate ?
+        (cipher.lastKnownRevisionDate || cipher.revisionDate) : null,
+      encryptedFor: userId
+    };
+  }
   return {
     notes: cipher.notes || null,
     attachments2: buildAttachmentRequests(cipher.attachments2),
@@ -348,6 +380,7 @@ function buildCipherJsonRequest(cipher: Cipher, includeLastKnownRevisionDate: bo
       })),
       uri: cipher.login.uri || null,
       autofillOnPageLoad: cipher.login.autofillOnPageLoad,
+      httpAuthenticationEnabled: cipher.login.httpAuthenticationEnabled,
       fido2Credentials: cipher.login.fido2Credentials ? cipher.login.fido2Credentials.map(
         (credential: CipherFido2Credential): CipherFido2CredentialJsonRequest => ({
           credentialId: credential.credentialId || null,

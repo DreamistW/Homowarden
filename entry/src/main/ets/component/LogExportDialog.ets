@@ -2,7 +2,7 @@ import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { AppToast } from '../utils/AppToast';
 import { LogExportService } from '../utils/LogExportService';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
+import { SafeLogger } from '../utils/SafeLogger';
 
 /** 登录页与设置页共用的日志导出确认弹窗。 */
 @CustomDialog
@@ -50,7 +50,7 @@ export struct LogExportDialog {
       await pasteboard.getSystemPasteboard().setData(data);
       AppToast.show(this.getUIContext(), $r('app.string.share_copy_success'));
     } catch (error) {
-      Logger.error(`Failed to copy log export instructions: ${error}`);
+      SafeLogger.error(`Failed to copy log export instructions: ${error}`);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.share_copy_failed'));
     }
   }

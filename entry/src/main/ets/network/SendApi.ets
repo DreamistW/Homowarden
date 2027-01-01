@@ -12,6 +12,8 @@ import { SendFileSource } from '../utils/SendFileSource';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { createHttpClient } from './HttpClient';
 import { getServerEndpoints } from './ServerEndpointResolver';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 
 /** 官方云和自建服务器共同的 Send 列表封装。 */
 interface SendListResponse {
@@ -27,9 +29,10 @@ const FILE_UPLOAD_TIMEOUT = 120000;
 const DIRECT_FILE_UPLOAD_TIMEOUT = 15 * 60 * 1000;
 const AZURE_BLOCK_BYTES = 4 * 1024 * 1024;
 
-/** 区分常规请求、创建请求和需要识别上传限制的文件创建请求。 */
+/** 区分常规请求、管理读取和需要确认写入结果的创建请求。 */
 enum SendRequestKind {
   NORMAL,
+  MANAGEMENT_GET,
   CREATE,
   CREATE_FILE
 }
@@ -76,7 +79,8 @@ export class SendApiSession {
   /** 通过拥有者 ID 读取条目，访问链接的 accessId 不用于管理接口。 */
   async get(id: string): Promise<SendJson> {
     const path = this.recordPath(id);
-    const response: AxiosResponse<SendJson> = await this.request<SendJson>(() => this.client.get(path, this.config));
+    const response: AxiosResponse<SendJson> = await this.request<SendJson>(
+      () => this.client.get(path, this.config), SendRequestKind.MANAGEMENT_GET);
     const body = response.data;
     if (!body || typeof body.id !== 'string' || body.id.toLowerCase() !== id.toLowerCase()) {
       throw new Error('send_response_invalid');
@@ -114,29 +118,54 @@ export class SendApiSession {
 
   /** 自建直传用原站点授权；Azure 不携带账号令牌。明确拒绝返回提示码，未知结果抛出异常。 */
   async uploadFile(upload: SendFileUploadResponse, prepared: SendPreparedFile): Promise<string> {
-    const send = upload.sendResponse;
-    const file = send?.file;
-    const path = `${this.recordPath(send?.id ?? '')}/file/${file?.id ?? ''}`;
-    if (upload.fileUploadType === 0) {
-      const response = await this.sendFileRequest(`${this.apiBaseUrl}${path}`, {
-        method: http.RequestMethod.POST,
-        readTimeout: DIRECT_FILE_UPLOAD_TIMEOUT,
-        header: { 'Authorization': this.authorization, 'Content-Type': 'multipart/form-data' },
-        multiFormDataList: [{
-          name: 'data', contentType: 'application/octet-stream', remoteFileName: file?.fileName ?? '',
-          filePath: prepared.path
-        }]
+    const sizeKb = Math.ceil(prepared.size / 1024);
+    try {
+      const send = upload.sendResponse;
+      const file = send?.file;
+      const path = `${this.recordPath(send?.id ?? '')}/file/${file?.id ?? ''}`;
+      let result: string = '';
+      if (upload.fileUploadType === 0) {
+        const response = await this.sendFileRequest(`${this.apiBaseUrl}${path}`, {
+          method: http.RequestMethod.POST,
+          readTimeout: DIRECT_FILE_UPLOAD_TIMEOUT,
+          header: { 'Authorization': this.authorization, 'Content-Type': 'multipart/form-data' },
+          multiFormDataList: [{
+            name: 'data', contentType: 'application/octet-stream', remoteFileName: file?.fileName ?? '',
+            filePath: prepared.path
+          }]
+        });
+        result = this.checkFileUpload(response, false);
+      } else {
+        let response = await this.putAzureFile(upload.url ?? '', prepared);
+        if (response.responseCode === 403) {
+          // SAS 失效时只续期一次；不重复创建 Send。
+          const renewed: AxiosResponse<SendFileUploadResponse> = await this.request<SendFileUploadResponse>(
+            () => this.client.get(path, this.config));
+          response = await this.putAzureFile(renewed.data?.url ?? '', prepared);
+        }
+        result = this.checkFileUpload(response, true);
+      }
+      this.reportUploadResult(result.length === 0 ? 'ok' : 'fail', result, sizeKb);
+      return result;
+    } catch (error) {
+      this.reportUploadResult('fail', (error as Error).message ?? '', sizeKb);
+      throw error as Error;
+    }
+  }
+
+  /** 只上报上传动作和加密文件大小，不携带 URI、文件名或服务端错误正文。 */
+  private reportUploadResult(result: string, sendCode: string, sizeKb: number): void {
+    try {
+      const category = result === 'ok' ? DfxErrorCategory.NONE : DfxErrorClassifier.fromSendCode(sendCode);
+      DfxManager.report('send', 'send_result', {
+        action: 'upload',
+        result: result,
+        err: String(category),
+        size_kb: Number.isFinite(sizeKb) ? Math.max(0, sizeKb) : 0
       });
-      return this.checkFileUpload(response, false);
+    } catch (_) {
+      // 埋点失败不能改变附件上传结果。
     }
-    let response = await this.putAzureFile(upload.url ?? '', prepared);
-    if (response.responseCode === 403) {
-      // SAS 失效时只续期一次；不重复创建 Send。
-      const renewed: AxiosResponse<SendFileUploadResponse> = await this.request<SendFileUploadResponse>(
-        () => this.client.get(path, this.config));
-      response = await this.putAzureFile(renewed.data?.url ?? '', prepared);
-    }
-    return this.checkFileUpload(response, true);
   }
 
   /** Azure 逐块上传密文，所有块成功后才提交 Blob；上传请求不带应用令牌。 */
@@ -309,6 +338,10 @@ export class SendApiSession {
       this.assertCurrent();
       const status = (error as AxiosError).response?.status ??
         ErrorMessageUtil.getDiagnosticCodes(error as Object).httpStatus ?? undefined;
+      if (kind === SendRequestKind.MANAGEMENT_GET && this.isVaultwarden && status === 400 &&
+        /^send not found[.!]?$/i.test(ErrorMessageUtil.getUserMessage(error as Object).trim())) {
+        throw new Error('send_not_found');
+      }
       if (kind === SendRequestKind.CREATE_FILE && status !== undefined && status >= 400 && status < 500 &&
         status !== 401 && status !== 408) {
         const rejection = this.fileRejection(status, ErrorMessageUtil.getUserMessage(error as Object));
@@ -325,7 +358,8 @@ export class SendApiSession {
       if (status === 404) {
         throw new Error('send_not_found');
       }
-      if (kind !== SendRequestKind.NORMAL && (status === undefined || status >= 500 ||
+      if ((kind === SendRequestKind.CREATE || kind === SendRequestKind.CREATE_FILE) &&
+        (status === undefined || status >= 500 ||
         (kind === SendRequestKind.CREATE_FILE && status === 408))) {
         throw new Error('send_create_unknown');
       }

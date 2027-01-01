@@ -1,9 +1,9 @@
 import { AxiosResponse } from '@ohos/axios';
-import { Logger } from '@nzy/logger';
 import { ResolvedServerEndpoints, ServerConfigResponse, ServerEnvironmentUrls } from '../model/ServerEnvironment';
 import { ServerConfig } from '../model/ServerConfig';
 import { SERVER_BASE_URL_EU, SERVER_BASE_URL_US, ServerType } from '../utils/Constants';
 import { createHttpClient, getServerConfig } from './HttpClient';
+import { DfxManager } from '../dfx/DfxManager';
 
 interface ParsedHttpUrl {
   scheme: string;
@@ -67,15 +67,17 @@ async function resolveSelfHostedEndpoints(fallback: ResolvedServerEndpoints): Pr
     const serverName = response.data.server?.name;
     fallback.serverName = typeof serverName === 'string' ? serverName : null;
     if (!environment) {
+      DfxManager.report('net', 'endpoint_resolve', { result: 'fallback' });
       return fallback;
     }
 
     // Vaultwarden 等单地址部署按 DOMAIN 生成端点，反代地址应以用户实际访问的地址为准。
     if (usesDefaultSelfHostedPaths(environment)) {
+      DfxManager.report('net', 'endpoint_resolve', { result: 'fallback' });
       return fallback;
     }
 
-    return {
+    const resolved: ResolvedServerEndpoints = {
       serverName: fallback.serverName,
       vaultBaseUrl: normalizeEnvironmentUrl(environment.vault, fallback.vaultBaseUrl, '', fallback.vaultBaseUrl),
       apiBaseUrl: normalizeEnvironmentUrl(environment.api, fallback.vaultBaseUrl, 'api', fallback.apiBaseUrl),
@@ -86,8 +88,11 @@ async function resolveSelfHostedEndpoints(fallback: ResolvedServerEndpoints): Pr
         fallback.identityBaseUrl
       )
     };
+    DfxManager.report('net', 'endpoint_resolve', { result: 'ok' });
+    return resolved;
   } catch (_) {
-    Logger.info('Failed to fetch server config, use fallback endpoints.');
+    DfxManager.report('net', 'endpoint_resolve', { result: 'fail' });
+
     return fallback;
   }
 }

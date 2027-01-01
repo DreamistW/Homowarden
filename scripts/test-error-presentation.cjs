@@ -83,6 +83,99 @@ function method(file, name, globals) {
   return new context.exports.Subject();
 }
 
+test('cipher save presentation classifies snapshot, transport, and local failures without exposing server details', () => {
+  const f = fixture();
+  const { ErrorMessageUtil: messages } = f.load('utils/ErrorMessageUtil');
+  const cases = [
+    [{ response: { status: 400, data: { Message: 'The cipher you are updating is out of date' } } },
+      'cipher_save_snapshot_expired'],
+    [{ response: { status: 400, data: JSON.stringify({ ErrorModel: { message:
+      'The client copy of this cipher is out of date.' } }) } }, 'cipher_save_snapshot_expired'],
+    [{ response: { status: 412, data: { message: 'private server response' } } }, 'cipher_save_snapshot_expired'],
+    [{ response: { status: 401, data: { error: 'auth_session_expired' } } }, 'error_auth_expired'],
+    [{ response: { status: 403, data: { error: 'cipher_action_not_allowed' } } }, 'cipher_save_permission_denied'],
+    [{ response: { status: 404 } }, 'cipher_save_item_unavailable'],
+    [{ response: { status: 422, data: { message: 'private validation detail' } } }, 'error_input_invalid'],
+    [{ response: { status: 429 } }, 'login_error_rate_limited'],
+    [{ response: { status: 503, data: { message: 'private server detail' } } }, 'error_server_unavailable'],
+    [{ code: 2300028, message: 'Timeout was reached' }, 'error_timeout'],
+    [{ message: 'vault_cache_unavailable' }, 'cipher_save_cache_unavailable'],
+    [{ message: 'cipher_save_encryption_failed' }, 'cipher_save_encryption_failed'],
+    [{ message: 'cipher_save_local_persistence_failed' }, 'cipher_save_local_failed']
+  ];
+  for (const [error, key] of cases) {
+    for (const english of [false, true]) {
+      f.setEnglish(english);
+      const selected = english ? englishStrings : strings;
+      const result = messages.getCipherSaveDisplayMessage(f.ui, error, resource('app.string.error_save_failed'));
+      assert.ok(result.includes(selected.get('app.string.' + key)), result);
+      assert.ok(result.includes(selected.get('app.string.error_reason_prefix')), result);
+      assert.doesNotMatch(result, /private server response|private validation detail|private server detail|\b(?:400|401|403|404|412|422|429|503)\b/);
+    }
+  }
+  f.setEnglish(false);
+  const network = messages.getCipherSaveDisplayMessage(f.ui, { code: 2300006 }, resource('app.string.error_save_failed'));
+  assert.ok(network.includes(strings.get('app.string.error_dns')));
+});
+
+test('foreground errors have one acknowledgement and no navigation action', async () => {
+  const f = fixture();
+  const { AppErrorDialog: dialog } = f.load('utils/AppErrorDialog');
+  dialog.show(f.ui, 'Public failure');
+  assert.equal(f.shown.length, 1);
+  assert.equal(f.shown[0].message, 'Public failure\n\n' + strings.get('app.string.error_dialog_help_hint'));
+  assert.equal(f.shown[0].buttons.length, 1);
+  assert.equal(f.shown[0].buttons[0].text.id, 'app.string.common_got_it');
+  assert.equal(f.shown[0].buttons[0].action, undefined);
+  await f.acknowledge();
+  assert.equal(f.shown.length, 1);
+});
+
+test('error help and resource messages follow live app language changes despite stale object resources', async () => {
+  const f = fixture();
+  const { AppErrorDialog: dialog } = f.load('utils/AppErrorDialog');
+  for (const english of [false, true, false, true]) {
+    f.setEnglish(english);
+    const selected = english ? englishStrings : strings;
+    dialog.show(f.ui, resource('app.string.error_load_failed'));
+    assert.equal(f.shown.at(-1).message, selected.get('app.string.error_load_failed') + '\n\n' +
+      selected.get('app.string.error_dialog_help_hint'));
+    await f.acknowledge();
+  }
+});
+
+test('an existing dialog receives its error without a second modal', async () => {
+  const f = fixture();
+  const { AppErrorDialog: dialog } = f.load('utils/AppErrorDialog');
+  const outer = {}, inner = {}, messages = [];
+  dialog.registerInline(outer, text => messages.push('outer:' + text));
+  dialog.registerInline(inner, text => messages.push('inner:' + text));
+  dialog.show(f.ui, 'first');
+  dialog.unregisterInline(inner);
+  dialog.show(f.ui, 'second');
+  assert.deepEqual(messages, ['inner:first', 'outer:second']);
+  assert.equal(f.shown.length, 0);
+  dialog.unregisterInline(outer);
+  dialog.show(f.ui, 'third');
+  assert.equal(f.shown.length, 1);
+  await f.acknowledge();
+});
+
+test('repeated failures are deduplicated and distinct failures are serialized', async () => {
+  const f = fixture();
+  const { AppErrorDialog: dialog } = f.load('utils/AppErrorDialog');
+  dialog.show(f.ui, resource('first'));
+  dialog.show(f.ui, resource('first'));
+  dialog.show(f.ui, 'second');
+  dialog.show(f.ui, 'second');
+  assert.equal(f.shown.length, 1);
+  await f.acknowledge();
+  assert.equal(f.shown.length, 2);
+  assert.equal(f.shown[1].message, 'second\n\n' + strings.get('app.string.error_dialog_help_hint'));
+  await f.acknowledge();
+  assert.equal(f.shown.length, 2);
+});
+
 test('queued dialogs retain the selected settings-help visibility', async () => {
   const f = fixture();
   const { AppErrorDialog: dialog } = f.load('utils/AppErrorDialog');
@@ -111,6 +204,25 @@ test('error dialog shows a single acknowledgement button', async () => {
   await f.acknowledge();
 });
 
+test('background errors stay visible after acknowledgement and clear by recovery source', async () => {
+  const f = fixture();
+  const { BackgroundErrorStore: store } = f.load('utils/BackgroundErrorStore');
+  const { AppErrorDialog: dialog } = f.load('utils/AppErrorDialog');
+  store.set('sync', 'Sync failed');
+  const revision = f.values.get('backgroundErrorRevision');
+  store.set('sync', 'Sync failed');
+  assert.equal(f.values.get('backgroundErrorRevision'), revision);
+  store.set('other', 'Other failure');
+  assert.equal(f.shown.length, 0);
+  dialog.show(f.ui, store.message());
+  await f.acknowledge();
+  assert.equal(store.hasErrors(), true);
+  store.clear('sync');
+  assert.equal(store.message(), 'Other failure');
+  store.clearAll();
+  assert.equal(store.hasErrors(), false);
+});
+
 test('server validation, combined OTP errors, HTTP errors, and local errors remain distinct', async () => {
   const f = fixture();
   const { LoginErrorUtil: login } = f.load('utils/LoginErrorUtil');
@@ -136,7 +248,8 @@ test('failed create preserves the form and never replaces the page', async () =>
   const calls = [];
   const errors = [];
   const subject = method('pages/AddCipherPage', 'saveCipher', {
-    AppErrorDialog: { show: (...args) => errors.push(args), showError: (...args) => errors.push(args) },
+    AppErrorDialog: { show: (...args) => errors.push(args), showError: (...args) => errors.push(args),
+      showCipherSaveError: (...args) => errors.push(args) },
     AppToast: { show: () => calls.push('success') }, VaultChangeNotifier: { markLocalChangePending() {} }
   });
   const form = { name: 'Unsubmitted entry', fields: [{ value: 'public test value' }],
@@ -155,11 +268,14 @@ test('failed update preserves edit mode and never reloads or navigates', async (
   const calls = [];
   const subject = method('pages/CipherDetailPage', 'saveCipher', {
     CipherItemType: { LOGIN: 1 }, VaultChangeNotifier: { markLocalChangePending() {} },
-    Logger: { error() {} }, AppErrorDialog: { showError: () => calls.push('error') }
+    Logger: { error() {} }, AppErrorDialog: { showCipherSaveError: () => calls.push('error') }
   });
+  const hasUnsavedChanges = method('pages/CipherDetailPage', 'hasUnsavedChanges');
   const cipher = { type: 1, name: 'Edited value', login: { uris: [{ uri: 'https://example.invalid' }] } };
-  Object.assign(subject, { cipher, editUris: cipher.login.uris, isSaving: false, isEditable: true, isLoading: false,
-    isDetailLoaded: true, hasUnsavedChanges: () => true, changeEditMode() {},
+  Object.assign(subject, { cipher, editUris: cipher.login.uris, isSaving: false, isEditable: true,
+    isLoading: false, isDetailLoaded: true,
+    originalCipherSnapshot: JSON.stringify({ type: 1, name: 'Original value', login: { uris: [] } }),
+    hasUnsavedChanges: () => hasUnsavedChanges.hasUnsavedChanges.call(subject),
     viewModel: { updateCipher: async () => { throw new Error('server rejected'); } }, getUIContext: () => ({}),
     loadCipherDetail: () => calls.push('reload'), pathInfos: { pop: () => calls.push('navigate') } });
   await subject.saveCipher();
@@ -211,21 +327,20 @@ test('history confirmation stays open when its subsequent reload fails', async (
   for (const file of ['pages/ShareHistory', 'pages/GeneratorHistoryPage']) {
     const messages = [];
     const subject = method(file, 'loadHistory', {
-      Logger: { error() {} }, console: { error() {} },
+      DOMAIN: 0, TAG: 'ShareHistory', Logger: { error() {} }, hilog: { error() {} }, console: { error() {} },
       AppErrorDialog: { showError: (...args) => messages.push(args) }
     });
-    Object.assign(subject, { historyLoadGeneration: 0, appearanceGeneration: 0, searchText: '', dbUtil: {
+    Object.assign(subject, { dbUtil: {
       queryHistoryBySearch: async () => { throw new Error('database failed'); },
       queryAllHistory: async () => { throw new Error('database failed'); }
-    }, getUIContext: () => ({}) });
+    }, historyLoadGeneration: 0, appearanceGeneration: 0, getUIContext: () => ({}), reportFailure() {} });
     assert.equal(await subject.loadHistory(), false);
     assert.equal(messages.length, 1);
     const deletion = method(file, 'doDelete', { GENERATOR_HISTORY_TABLE: 'test-history', Logger: { error() {} } });
     Object.assign(deletion, { dbUtil: { deleteData: async () => {} }, loadHistory: async () => false });
-    assert.equal(await deletion.doDelete({ id: 'public-id' }), false);
+    assert.equal(await deletion.doDelete({ id: 'public-id' }), false, file);
   }
 });
-
 
 test('display preserves platform network causes and codes instead of a generic network message', () => {
   const f = fixture();
@@ -285,10 +400,64 @@ test('Harmony HTTP internal errors keep their numeric code and explain likely re
   assert.ok(loginError.includes('邮箱或密码不正确'), loginError);
 });
 
+test('server model variants, field validation, status and business codes survive presentation', () => {
+  const f = fixture();
+  const { ErrorMessageUtil: messages } = f.load('utils/ErrorMessageUtil');
+  const cases = [
+    { errorModel: { message: 'Organization is read-only' }, error: 'read_only' },
+    { Message: 'Conflict detected', ValidationErrors: { Name: ['A name is required'] } },
+    { ErrorModel: { Message: 'The model state is invalid.', ValidationErrors: { Email: ['Invalid e-mail format'] } } }
+  ];
+  for (const data of cases) {
+    const text = messages.getDisplayMessage(f.ui, { message: 'Request failed with status code 400',
+      code: 'ERR_BAD_REQUEST', response: { status: 400, data: JSON.stringify(data) } }, 'Save failed');
+    assert.ok(text.includes('400') && text.includes('ERR_BAD_REQUEST'), text);
+    assert.ok(text.includes('Organization is read-only') || text.includes('A name is required') ||
+      text.includes('Invalid e-mail format'), text);
+  }
+  const hidden = messages.getDisplayMessage(f.ui, { response: { status: 503,
+    data: '<html><script>private diagnostic</script></html>' } }, 'Save failed');
+  assert.ok(hidden.includes('503') && hidden.includes('服务器暂时不可用'));
+  assert.ok(!hidden.includes('<html>') && !hidden.includes('private diagnostic'));
+});
+
+test('wrapped refresh and device errors retain the original cause after classification', () => {
+  const f = fixture();
+  const { LoginOperationError } = f.load('model/LoginError');
+  const { ErrorMessageUtil: messages } = f.load('utils/ErrorMessageUtil');
+  const error = new LoginOperationError('auth_session_expired', { code: 'ERR_BAD_REQUEST',
+    response: { status: 400, data: { error: 'invalid_grant', error_description: 'Refresh token has expired' } } });
+  const text = messages.getDisplayMessage(f.ui, error, 'Sync failed');
+  for (const expected of ['登录已过期', 'Refresh token has expired', '400', 'invalid_grant']) {
+    assert.ok(text.includes(expected), text);
+  }
+  const device = new LoginOperationError('Device identifier persistence failed', { code: 14800000, message: 'Disk is full' });
+  const detail = messages.getDisplayMessage(f.ui, device, 'Login failed');
+  assert.ok(detail.includes('Disk is full') && detail.includes('14800000'), detail);
+});
+
+test('login UI cloning retains its original error for the eventual dialog', () => {
+  class Model {}
+  const subject = method('viewmodel/LoginViewModel', 'clone', { LoginViewModel: Model });
+  const error = { code: 'ETIMEDOUT', message: 'Connection timed out' };
+  Object.assign(subject, { lastError: error, errorMessage: { key: 'error_timeout' } });
+  const cloned = subject.clone();
+  assert.equal(cloned.lastError, error);
+  assert.equal(cloned.errorMessage.key, 'error_timeout');
+});
+
 test('login form uses specific required-field messages and keeps failure help available', async () => {
   const source = fs.readFileSync(path.join(root, 'pages/LoginPage.ets'), 'utf8');
-  assert.match(source, /if \(this\.verificationReasonVisible\)/);
-  assert.match(source, /this\.feedbackEntry\(\)/);
+  assert.match(source, /if \(this\.verificationReasonVisible && !this\.isNeed2FA && !this\.isNeedNewDevice\)/);
+  assert.match(source, /\.title\(\{\s*builder: \(\): void => this\.loginTitleBar\(\),\s*height: 56\s*\}\)/,
+    'the OH title builder keeps the help action during login and verification');
+  assert.match(source, /@Builder\s+private loginTitleBar\(\)[\s\S]*?this\.logExportDialogController\.open\(\)/,
+    'the login title builder opens the pure log export dialog');
+  const settingsSource = fs.readFileSync(path.join(root, 'pages/SettingsPage.ets'), 'utf8');
+  for (const [name, page] of [['login', source], ['settings', settingsSource]]) {
+    assert.match(page, /builder: LogExportDialog\(\{\}\)/, `${name} page uses the pure log export dialog`);
+    assert.match(page, /logExportDialogController\.open\(\)/, `${name} page opens the pure log export dialog`);
+  }
 
   const cases = [
     { email: ' ', password: 'secret', serverType: 0, serverAddress: '', expected: 'app.string.login_error_email_required' },
@@ -302,14 +471,13 @@ test('login form uses specific required-field messages and keeps failure help av
       AppTextKey: { LOGIN_FAILED: 'login_error_failed' },
       ServerType: { SELF_HOSTED: 2 }
     });
-    Object.assign(subject, { isLoading: false, feedbackVisible: true,
+    Object.assign(subject, { isLoading: false,
       viewModel: { email: item.email, password: item.password, serverType: item.serverType,
         serverAddress: item.serverAddress }, getUIContext: () => ({}) });
     await subject.handleLogin();
     assert.equal(errors.length, 1);
     assert.equal(errors[0][1].id, item.expected);
     assert.equal(errors[0][2], false);
-    assert.equal(subject.feedbackVisible, false);
   }
 
   const errors = [];
@@ -318,24 +486,25 @@ test('login form uses specific required-field messages and keeps failure help av
     AppTextKey: { LOGIN_FAILED: 'login_error_failed' },
     ServerType: { SELF_HOSTED: 2 }
   });
-  Object.assign(failedLogin, { isLoading: false, feedbackVisible: false, isNeed2FA: false, isNeedNewDevice: false,
+  Object.assign(failedLogin, { isLoading: false, isNeed2FA: false, isNeedNewDevice: false,
     viewModel: { email: 'user@example.invalid', password: 'secret', serverType: 0, serverAddress: '',
-      errorMessage: undefined, needTwoFactor: false, needNewDevice: false,
+      lastError: new Error('original login failure'), errorMessage: undefined, needTwoFactor: false, needNewDevice: false,
       clearError() {}, login: async function() { return false; } },
     getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }),
     getErrorText: () => 'Login failed', updateUI() {} });
   await failedLogin.handleLogin();
   assert.equal(errors.length, 1);
   assert.equal(errors[0][2], false);
-  assert.equal(failedLogin.loginFeedbackVisible, true);
+  assert.equal(errors[0][1], 'Login failed', 'failure dialog keeps the login error message');
+  assert.equal(failedLogin.viewModel.lastError.message, 'original login failure',
+    'the original error remains available after presentation');
 
   failedLogin.isLoading = false;
-  failedLogin.loginFeedbackVisible = true;
   failedLogin.viewModel.email = 'new@example.invalid';
   failedLogin.viewModel.login = async () => true;
   failedLogin.navigateToVault = async () => {};
   await failedLogin.handleLogin();
-  assert.equal(failedLogin.loginFeedbackVisible, false);
+  assert.equal(errors.length, 1, 'successful retry shows no stale failure dialog');
 
   const caughtErrors = [];
   const caughtLogin = method('pages/LoginPage', 'handleLogin', {
@@ -344,19 +513,19 @@ test('login form uses specific required-field messages and keeps failure help av
     AppTextKey: { LOGIN_FAILED: 'login_error_failed' },
     ServerType: { SELF_HOSTED: 2 }
   });
-  Object.assign(caughtLogin, { isLoading: false, feedbackVisible: false,
+  Object.assign(caughtLogin, { isLoading: false,
     viewModel: { email: 'user@example.invalid', password: 'secret', serverType: 0, serverAddress: '',
       clearError() {}, needTwoFactor: false, needNewDevice: false, login: async () => { throw new Error('network'); } },
     getUIContext: () => ({}), getErrorText: () => 'Login failed' });
   await caughtLogin.handleLogin();
   assert.equal(caughtErrors.length, 1);
   assert.equal(caughtErrors[0][2], false);
-  assert.equal(caughtLogin.loginFeedbackVisible, true);
+  assert.equal(caughtErrors[0][1], 'Unable to contact the server. Check your network and server address');
 });
 
 test('new login and challenge switches clear stale verification input and sent-code styling', async () => {
   const source = fs.readFileSync(path.join(root, 'pages/LoginPage.ets'), 'utf8');
-  assert.match(source, /if \(this\.verificationReasonVisible\)/,
+  assert.match(source, /if \(this\.verificationReasonVisible && !this\.isNeed2FA && !this\.isNeedNewDevice\)/,
     'only a verification flow closed without a modal may show the inline reason');
 
   const subject = method('pages/LoginPage', 'handleLogin', {
@@ -366,8 +535,6 @@ test('new login and challenge switches clear stale verification input and sent-c
   });
   Object.assign(subject, {
     isLoading: false,
-    feedbackVisible: true,
-    loginFeedbackVisible: true,
     verificationReasonVisible: true,
     codeSendSucceeded: true,
     twoFactorInputError: true,
@@ -394,13 +561,11 @@ test('new login and challenge switches clear stale verification input and sent-c
   clear.viewModel = { twoFactorToken: 'cancelled-code' };
   clear.twoFactorInputError = true;
   clear.twoFactorInputHint = 'old error';
-  clear.feedbackVisible = true;
   clear.codeSendSucceeded = true;
   clear.clearVerificationInput();
   assert.equal(clear.viewModel.twoFactorToken, '');
   assert.equal(clear.twoFactorInputError, false);
   assert.equal(clear.twoFactorInputHint, '');
-  assert.equal(clear.feedbackVisible, false);
   assert.equal(clear.codeSendSucceeded, false);
 });
 
@@ -425,22 +590,6 @@ test('unsupported verification reason is shown only after a verification dialog 
   assert.equal(subject.verificationReasonVisible, true);
   assert.equal(subject.isNeed2FA, false);
   assert.equal(subject.viewModel.errorMessage.key, 'login_error_two_factor_unsupported');
-});
-
-test('login feedback page button opens the existing log export dialog', () => {
-  let click;
-  const button = { id() { return this; }, buttonStyle() { return this; }, fontColor() { return this; },
-    onClick(handler) { click = handler; return this; } };
-  const subject = method('pages/LoginPage', 'feedbackEntry', {
-    Button: () => button,
-    ButtonStyleMode: { TEXTUAL: 'textual' }
-  });
-  let opened = false;
-  subject.logExportDialogController = { open() { opened = true; } };
-  subject.feedbackEntry();
-  assert.equal(typeof click, 'function');
-  click();
-  assert.equal(opened, true);
 });
 
 test('short-link HTTP failures propagate their cause and always release the native request', async () => {
@@ -530,6 +679,7 @@ test('automatic and manual authentication failures show one relogin dialog witho
     const dialog = method('pages/VaultPage', 'showReloginDialog', globals);
     Object.assign(item, { isMounted: true, needRelogin: false,
       passwordDialogController: { close() {} }, deleteConfirmController: { close() {} },
+      closeDeviceLoginRequestDialog() {},
       reloginDialogController: { open: () => calls.push('relogin') } });
     item.showReloginDialog = session => dialog.showReloginDialog.call(item, session);
     const fail = async () => { item.showReloginDialog(7); item.showReloginDialog(7); return false; };

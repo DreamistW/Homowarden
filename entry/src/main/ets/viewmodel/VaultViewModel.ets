@@ -4,15 +4,16 @@ import { getAccountRevisionDate, getAllCiphers, VaultSyncProgress } from '../net
 import { ALL_FOLDERS, FolderView, FolderOption, VaultFolder, VaultScopeGroup } from '../model/FolderModels';
 import { FolderRepository } from '../utils/FolderRepository';
 import {
-  Cipher, CipherCopyField, CipherDisplayNameKind, CipherDisplaySubtitleKind, CipherIdentity, VaultSyncResponse
+  Cipher, CipherAttachment, CipherCopyField, CipherDisplayNameKind, CipherDisplaySubtitleKind, CipherIdentity,
+  CipherUri, VaultSyncResponse
 } from '../model/CipherModels';
 import { COLLECTION_SCOPE, ORGANIZATION_SCOPE, VaultOrganizationRepository } from '../utils/VaultOrganizationRepository';
-import { Logger } from '@nzy/logger';
 import {
   CipherItemType,
   DBTableName,
   EMAIL_KEY,
   FilterType,
+  DEVICE_LOGIN_USER_KEY,
   KDF_PARAM_KEY,
   MASTER_KEY,
   PRIVATE_KEY,
@@ -39,8 +40,12 @@ import { VaultDiagnostics, VaultDiagnosticEvent, VaultLoadCounts } from '../util
 import { CipherDetailViewModel } from './CipherDetailViewModel';
 import { VaultChangeNotifier } from '../utils/VaultChangeNotifier';
 import { VaultSyncKeyGuard } from '../utils/VaultSyncKeyGuard';
+import { BitwardenCipherBlob } from '../utils/BitwardenCipherBlob';
 import { VaultBaseline, VaultListCache, VaultListCacheContext, VaultListStats } from '../utils/VaultListCache';
 import { NativeDecryptBatchResult, NativeVaultDecrypt } from '../utils/NativeVaultDecrypt';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 
 /** 每个调用方独立携带加载计划，避免共享请求让另一窗口跳过自己的列表加载。 */
 interface VaultSyncRun {
@@ -65,6 +70,13 @@ interface VaultLoadRun {
   counts: VaultLoadCounts;
   databaseReadMs: number;
   decryptMs: number;
+}
+
+function credentialKeySnapshotMatches(owner: string, values: Record<string, string>): boolean {
+  const current = CredentialStore.sessionSync();
+  return current.owner === owner && current.values[USER_KEY] === values[USER_KEY] &&
+    current.values[MASTER_KEY] === values[MASTER_KEY] &&
+    current.values[DEVICE_LOGIN_USER_KEY] === values[DEVICE_LOGIN_USER_KEY];
 }
 
 /** 每批同时解密的条目数。只重叠异步密码学调用，不把密钥复制到工作线程。 */
@@ -188,8 +200,11 @@ export class VaultViewModel {
         return false;
       }
       failureReason = 'user_key_unwrap_failed';
-      const symmetricKey = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '',
-        session.values[MASTER_KEY] ?? '');
+      const symmetricKey = await VaultCredentialKey.resolve(session.values);
+      if (!credentialKeySnapshotMatches(session.owner, session.values)) {
+        this.logCacheMiss(operationId, startedAt, 'key_snapshot_changed');
+        return false;
+      }
       if (!VaultViewModel.isSessionActive()) {
         this.logCacheMiss(operationId, startedAt, 'session_inactive');
         return false;
@@ -258,7 +273,7 @@ export class VaultViewModel {
         Date.now() - startedAt, this.allCiphers.length);
       return true;
     } catch (error) {
-      Logger.info('Vault list cache unavailable; loading from database');
+
       this.logCacheMiss(operationId, startedAt, failureReason);
       return false;
     }
@@ -289,7 +304,7 @@ export class VaultViewModel {
 
       return await this.finishSync(run, source, operationId, shouldApplyResult);
     } catch (error) {
-      Logger.error('Failed to load ciphers. code=LOAD_FAILED');
+
       this.lastError = error as Object;
       this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
       this.errorDetail = ErrorMessageUtil.getUserMessage(error, '');
@@ -387,7 +402,7 @@ export class VaultViewModel {
       try {
         await writePromise;
       } catch (error) {
-        Logger.info(`Active vault database write stopped before logout: ${error}`);
+
       }
     }
   }
@@ -538,18 +553,22 @@ export class VaultViewModel {
       responseCount = response.ciphers.length;
       for (const cipher of response.ciphers) {
         if (!cipher || typeof cipher.id !== 'string' || !cipher.id || !Number.isInteger(cipher.type) ||
-          typeof cipher.name !== 'string' || !cipher.name ||
+          (cipher.data != null && (typeof cipher.data !== 'string' || !cipher.data || !!cipher.organizationId)) ||
+          (!cipher.data && (typeof cipher.name !== 'string' || !cipher.name ||
           (cipher.type === CipherItemType.LOGIN && !cipher.login) ||
           (cipher.type === CipherItemType.CARD && !cipher.card) ||
           (cipher.type === CipherItemType.IDENTITY && !cipher.identity) ||
-          (cipher.type === CipherItemType.NOTE && !cipher.secureNote)) {
+          (cipher.type === CipherItemType.NOTE && !cipher.secureNote)))) {
           throw new Error('vault_sync_response_invalid');
         }
         VaultDiagnostics.recordCipherInput(counts, cipher);
       }
       progress.phase = 'user_wrap';
-      const symmetricKey = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
-      await VaultSyncKeyGuard.verify(response, session.values[MASTER_KEY] ?? '', symmetricKey);
+      const symmetricKey = await VaultCredentialKey.resolve(session.values);
+      if (!credentialKeySnapshotMatches(session.owner, session.values)) {
+        throw new Error('vault_sync_session_changed');
+      }
+      await VaultSyncKeyGuard.verify(response, session.values[MASTER_KEY] ?? '', symmetricKey, session.values);
       progress.phase = 'snapshot_validation';
       const snapshot = VaultDelta.capture(response);
       let index: VaultDeltaIndex | null = null;
@@ -558,7 +577,7 @@ export class VaultViewModel {
         try {
           index = await snapshot.buildIndex((text: string) => CryptoUtil.doSha256(text));
         } catch (_) {
-          Logger.info('Vault index unavailable, using complete snapshot');
+
         }
       }
       if (index && previous && previous === this.baseline && this.symmetricKey === symmetricKey &&
@@ -665,7 +684,7 @@ export class VaultViewModel {
           VaultDiagnostics.recordFirstErrorObject(counts, phase);
         }
       }
-      Logger.error('Failed to sync ciphers. code=' + VaultDiagnostics.syncFailureCode(error as Object));
+
       VaultViewModel.activeSyncError = error as Object;
       this.recordSyncError(error as Object);
       return false;
@@ -720,6 +739,30 @@ export class VaultViewModel {
       if (writeStarted) {
         VaultDiagnostics.logStage(operationId, source, 'database_write', finishedAt - writeStarted,
           responseCount ?? -1);
+      }
+      try {
+        const syncOk = result === 'success';
+        let category = DfxErrorCategory.NONE;
+        if (!syncOk) {
+          if (failure) {
+            category = DfxErrorClassifier.fromVaultError(failure);
+          } else if (result === 'stale') {
+            category = DfxErrorCategory.AUTH_EXPIRED;
+          } else {
+            category = DfxErrorCategory.OTHER;
+          }
+        }
+        const reportMode = syncMode === 'delta' ? 'delta' :
+          ((syncMode === 'unchanged' || syncMode === 'restored_unchanged') ? 'check' : 'full');
+        DfxManager.report('vault', 'sync_result', {
+          result: syncOk ? 'ok' : 'fail',
+          mode: reportMode,
+          err: String(category),
+          ms: Math.max(0, finishedAt - startedAt),
+          items: responseCount ?? 0
+        });
+      } catch (_) {
+        // DFX 上报失败不得影响同步收口。
       }
     }
   }
@@ -820,7 +863,7 @@ export class VaultViewModel {
       try {
         await DatabaseUtil.getInstance().rollBackTransaction();
       } catch (rollbackError) {
-        Logger.error('Failed to roll back cipher sync transaction: ' + rollbackError);
+
       }
       if (error instanceof Error && (error.message === 'vault_sync_empty_confirmation_required' ||
         error.message === 'vault_sync_session_stale')) {
@@ -863,6 +906,11 @@ export class VaultViewModel {
       await Promise.all(personalCiphers.slice(start, start + batchSize).map(async (cipher: Cipher) => {
         let decryptPhase = 'item_wrap';
         try {
+          if (cipher.data) {
+            decryptPhase = 'fields';
+            await BitwardenCipherBlob.open(cipher, symmetricKey);
+            return;
+          }
           const key = await CryptoUtil.decryptCipherKey(cipher.key, symmetricKey);
           decryptPhase = 'fields';
           await this.validatePersonalCipherFields(cipher, key);
@@ -870,13 +918,26 @@ export class VaultViewModel {
           // 并发校验在首个错误后中止，只统计触发拒绝的条目。
           if (counts.failedCount === 0) {
             VaultDiagnostics.recordCipherFailure(counts, cipher, decryptPhase, error as Object);
+            this.reportDecryptionFailure('batch', DfxErrorCategory.SNAPSHOT_UNREADABLE);
           }
           throw new Error('vault_sync_snapshot_unreadable');
         }
       }));
     }
     if (counts.folderFailureCount > 0 && counts.personalCount === 0 && counts.folderSuccessCount === 0) {
+      this.reportDecryptionFailure('batch', DfxErrorCategory.SNAPSHOT_UNREADABLE);
       throw new Error('vault_sync_snapshot_unreadable');
+    }
+  }
+
+  private reportDecryptionFailure(scope: string, err: DfxErrorCategory): void {
+    try {
+      DfxManager.report('vault', 'decryption_failed', {
+        scope: scope,
+        err: String(err)
+      });
+    } catch (_) {
+      // DFX 上报失败不得影响解密流程。
     }
   }
 
@@ -970,6 +1031,7 @@ export class VaultViewModel {
         run.failure = new Error('vault_cache_partial_unverified');
         this.lastError = run.failure;
         this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
+        this.reportDecryptionFailure('cache', DfxErrorCategory.CACHE_PARTIAL_UNVERIFIED);
         return false;
       }
       if (run.counts.personalFailureCount > 0) {
@@ -978,6 +1040,8 @@ export class VaultViewModel {
         run.failure = new Error(run.result === 'failed' ? 'vault_decryption_failed' : 'vault_decryption_partial');
         this.lastError = run.failure;
         this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
+        this.reportDecryptionFailure('batch', run.result === 'failed' ?
+          DfxErrorCategory.DECRYPTION_FAILED : DfxErrorCategory.DECRYPTION_PARTIAL);
         return false;
       }
       run.result = 'success';
@@ -1044,8 +1108,8 @@ export class VaultViewModel {
       (!shouldApplyResult || shouldApplyResult());
 
     run.phase = 'user_wrap';
-    const symmetricKey = await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
-    if (!isCurrent()) {
+    const symmetricKey = await VaultCredentialKey.resolve(session.values);
+    if (!isCurrent() || !credentialKeySnapshotMatches(session.owner, session.values)) {
       run.result = 'stale';
       return;
     }
@@ -1137,7 +1201,7 @@ export class VaultViewModel {
           }
         }
       } catch (_) {
-        Logger.info('Vault checkpoint unavailable, requesting complete snapshot');
+
       }
     }
     if (!isCurrent() || generation !== VaultViewModel.syncGeneration ||
@@ -1147,7 +1211,7 @@ export class VaultViewModel {
     }
     this.applyLoadedVault(visible, folders, symmetricKey, organizationOptions, run.lastSuccessfulSyncAt);
     this.baseline = restored;
-    Logger.info('Loaded ' + ciphers.length + ' ciphers from database');
+
     // 由 finishSync 在时间和基线都更新后发布，导出等非列表读取不参与缓存。
     if (sync && this.shouldCacheList(run.source) && run.counts.failedCount === 0 && run.counts.folderFailureCount === 0) {
       sync.cacheContext = { owner: session.owner, sessionRevision: run.sessionRevision, generation,
@@ -1206,7 +1270,7 @@ export class VaultViewModel {
 
   /** 处理需要重新登录的情况。 */
   private handleReLoginRequired(): void {
-    Logger.info('User needs to re-login');
+
     if (this.onReLoginRequired) {
       this.onReLoginRequired();
     }
@@ -1229,19 +1293,18 @@ export class VaultViewModel {
       const didApplySync = await this.syncCiphersFromServer(shouldApplyResult, source, syncOperationId, false, run);
       if (!didApplySync) {
         if (shouldApplyResult && !shouldApplyResult()) {
-          Logger.info('Background sync response was stale and ignored');
+
           return false;
         }
         return false;
       }
       if (shouldApplyResult && !shouldApplyResult()) {
-        Logger.info('Skip stale vault reload after sync');
+
         return false;
       }
       return await this.finishSync(run, source, syncOperationId, shouldApplyResult);
     } catch (error) {
-      const errorMessage = ErrorMessageUtil.getMessage(error as Object);
-      Logger.error(`Background sync failed: ${errorMessage}`);
+
       this.lastError = error as Object;
       this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
       this.errorIsRequestFailure = ErrorMessageUtil.isRequestFailure(error);
@@ -1263,8 +1326,11 @@ export class VaultViewModel {
       return [];
     }
     const nativeStartedAt = Date.now();
-    const nativeCiphers = await this.buildCiphersFromDataNative(ciphersData, cipherKeysById, loginsById, cardsById,
-      identitiesById, counts, symmetricKey, organizationKeys, accessRows, reuse);
+    // 原生批处理只理解旧式字段；V2 行交给系统 COSE 路径。
+    const usesCose = ciphersData.some((row: relationalStore.ValuesBucket) => !!row.opaque_data ||
+      (typeof row.name === 'string' && (row.name as string).startsWith('7.')));
+    const nativeCiphers = usesCose ? null : await this.buildCiphersFromDataNative(ciphersData, cipherKeysById,
+      loginsById, cardsById, identitiesById, counts, symmetricKey, organizationKeys, accessRows, reuse);
     if (nativeCiphers !== null) {
       if (operationId) {
         VaultDiagnostics.logStage(operationId, source ?? '', 'native_list_decrypt',
@@ -1356,16 +1422,16 @@ export class VaultViewModel {
       try {
         unwrapResult = await NativeVaultDecrypt.unwrapCipherKeys(unwrapBaseKeys, unwrapWrappedKeys);
       } catch (error) {
-        Logger.info('Native vault key unwrap unavailable; falling back to JS decrypt');
+
         return null;
       }
       if (unwrapResult.values.length !== unwrapBaseKeys.length ||
         unwrapResult.errors.length !== unwrapBaseKeys.length) {
-        Logger.info('Native vault key unwrap returned invalid result; falling back to JS decrypt');
+
         return null;
       }
       if (unwrapResult.errors.includes('native_error')) {
-        Logger.info('Native vault key unwrap failed at runtime; falling back to JS decrypt');
+
         return null;
       }
       for (let u = 0; u < unwrapBaseKeys.length; u++) {
@@ -1457,16 +1523,16 @@ export class VaultViewModel {
       try {
         fieldResult = await NativeVaultDecrypt.decryptFields(jobKeys, jobCiphertexts);
       } catch (error) {
-        Logger.info('Native vault field decrypt unavailable; falling back to JS decrypt');
+
         return null;
       }
       if (fieldResult.values.length !== jobCiphertexts.length ||
         fieldResult.errors.length !== jobCiphertexts.length) {
-        Logger.info('Native vault field decrypt returned invalid result; falling back to JS decrypt');
+
         return null;
       }
       if (fieldResult.errors.includes('native_error')) {
-        Logger.info('Native vault field decrypt failed at runtime; falling back to JS decrypt');
+
         return null;
       }
       for (let j = 0; j < jobOwners.length; j++) {
@@ -1558,6 +1624,9 @@ export class VaultViewModel {
     const cipherId = cipherData.id as string;
     const cipher: Cipher = {
       id: cipherId,
+      data: cipherData.opaque_data as string || null,
+      attachments: typeof cipherData.opaque_attachments === 'string' ?
+        JSON.parse(cipherData.opaque_attachments as string) as CipherAttachment[] : null,
       type: cipherData.type as CipherItemType,
       name: cipherData.name as string,
       favorite: (cipherData.favorite as number) === 1,
@@ -1568,6 +1637,7 @@ export class VaultViewModel {
       revisionDate: rawRevisionDate,
       lastKnownRevisionDate: rawRevisionDate,
       deletedDate: cipherData.deleted_date as string || null,
+      archivedDate: cipherData.archived_date as string || null,
       // 列表不解密备注，详情和导出按需从主表解密。
       notes: null,
       key: keyData ? keyData.encrypted_key as string : null,
@@ -1582,6 +1652,7 @@ export class VaultViewModel {
     // 详情可以显示受限提示，是否可读取验证码仍由 viewPassword 决定。
     cipher.hasTotp = cipher.type === CipherItemType.LOGIN &&
       loginData?.totp !== null && loginData?.totp !== undefined && loginData.totp.toString().length > 0;
+    cipher.hasUrl = cipher.type === CipherItemType.LOGIN && this.hasStoredLoginUrl(loginData);
     cipher.copyFields = this.getEncryptedCopyFields(cipher.type, loginData, cardData, identityData);
     cipher.displayNameKind = CipherDisplayNameKind.USER_VALUE;
     cipher.displaySubtitleKind = CipherDisplaySubtitleKind.USER_VALUE;
@@ -1620,6 +1691,25 @@ export class VaultViewModel {
     return value !== undefined && value !== null && value.toString().length > 0;
   }
 
+  /** 列表不解密 URL，只判断 uris 密文列中是否存在非空地址并忽略旧版空 URI 占位。 */
+  private hasStoredLoginUrl(row: relationalStore.ValuesBucket | undefined): boolean {
+    const raw = row?.uris;
+    if (raw === undefined || raw === null) { return false; }
+    let parsed: CipherUri[];
+    try {
+      parsed = JSON.parse(raw.toString()) as CipherUri[];
+    } catch (_) {
+      return false;
+    }
+    if (!Array.isArray(parsed)) { return false; }
+    const legacyEmpty = /^2\.[A-Za-z0-9+/]{21}[AQgw]==\|\|$/;
+    return parsed.some((entry: CipherUri) => {
+      if (entry === null || typeof entry !== 'object') { return false; }
+      const uri = typeof entry.uri === 'string' ? entry.uri.trim() : '';
+      return uri.length > 0 && !legacyEmpty.test(uri);
+    });
+  }
+
   /** 解密失败时清除明文字段和复制可用性并降低权限，文案交界面按当前语言解析。 */
   private markCipherDecryptionFailed(cipher: Cipher): void {
     cipher.name = '';
@@ -1627,6 +1717,7 @@ export class VaultViewModel {
     cipher.displayNameKind = CipherDisplayNameKind.DECRYPTION_FAILED;
     cipher.displaySubtitleKind = CipherDisplaySubtitleKind.DECRYPTION_FAILED;
     cipher.notes = null;
+    cipher.hasUrl = false;
     cipher.copyFields = [];
     cipher.edit = false;
     if (cipher.organizationId) {
@@ -1648,6 +1739,11 @@ export class VaultViewModel {
     if (baseKey) {
       let decryptPhase = 'item_wrap';
       try {
+        if (cipher.data) {
+          decryptPhase = 'fields';
+          const opened = await BitwardenCipherBlob.open(cipher, baseKey);
+          return this.buildListCipherFromPlainCipher(opened);
+        }
         const cipherKey = await CryptoUtil.decryptCipherKey(cipher.key, baseKey);
         decryptPhase = 'fields';
         cipher.name = await CryptoUtil.decryptField(cipher.name, cipherKey);
@@ -1896,9 +1992,9 @@ export class VaultViewModel {
         }
       }
 
-      Logger.info(`Cipher stats: ${JSON.stringify(stats)}`);
+
     } catch (error) {
-      Logger.error(`Failed to get cipher stats: ${error}`);
+
       this.errorMessage = new AppText(AppTextKey.LOAD_FAILED);
       throw new Error(ErrorMessageUtil.getUserMessage(error, 'Failed to get cipher stats'));
     }
@@ -1953,6 +2049,7 @@ export class VaultViewModel {
       id: cipher.id,
       type: cipher.type,
       name: cipher.name,
+      data: cipher.data,
       favorite: cipher.favorite,
       edit: cipher.edit,
       viewPassword: cipher.viewPassword,
@@ -1977,7 +2074,7 @@ export class VaultViewModel {
       fields: [],
       collectionIds: cipher.collectionIds || [],
       passwordHistory: null,
-      attachments: null,
+      attachments: cipher.data ? cipher.attachments || null : null,
       attachments2: null,
       key: cipher.key || null,
       encryptedFor: cipher.encryptedFor || null,
@@ -1990,8 +2087,18 @@ export class VaultViewModel {
       identityLastName: identityLastName,
       cardNumber: cipher.card?.number ?? cipher.cardNumber,
       hasTotp: cipher.hasTotp || (cipher.type === CipherItemType.LOGIN && !!cipher.login?.totp),
+      hasUrl: this.getPlainHasUrl(cipher),
       copyFields: this.getPlainCopyFields(cipher)
     };
+  }
+
+  /** 本地变更写回列表副本时按实际明文判断登录项是否存在非空 URL。 */
+  private getPlainHasUrl(cipher: Cipher): boolean {
+    if (cipher.type !== CipherItemType.LOGIN) { return false; }
+    return (cipher.login?.uris ?? []).some((entry: CipherUri) => {
+      if (entry === null || typeof entry !== 'object') { return false; }
+      return typeof entry.uri === 'string' && entry.uri.trim().length > 0;
+    });
   }
 
   /** 本地变更写回列表副本时按实际明文生成快捷复制字段集合，空字符串不生成菜单项。 */
@@ -2135,17 +2242,18 @@ export class VaultViewModel {
 
     try {
       // 获取存储的 KDF 参数
-      const kdfParamStr: string = CredentialStore.querySync(KDF_PARAM_KEY);
+      const session = CredentialStore.sessionSync();
+      const kdfParamStr: string = session.values[KDF_PARAM_KEY] ?? '';
       if (!kdfParamStr) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
 
       const kdfParams: PreloginResponse = JSON.parse(kdfParamStr);
-      const storedMasterKey = CredentialStore.querySync(MASTER_KEY);
-      const email = CredentialStore.querySync(EMAIL_KEY);
+      const storedMasterKey = session.values[MASTER_KEY] ?? '';
+      const email = session.values[EMAIL_KEY] ?? '';
 
-      if (!storedMasterKey) {
+      if (!storedMasterKey && !session.values[DEVICE_LOGIN_USER_KEY]) {
         this.errorMessage = new AppText(AppTextKey.PARAMETERS_FAILED);
         return false;
       }
@@ -2155,7 +2263,12 @@ export class VaultViewModel {
       const derivedMasterKey = await CryptoUtil.deriveMasterKey(passwordInput, params);
 
       // 验证派生的主密钥是否与存储的匹配
-      if (derivedMasterKey === storedMasterKey) {
+      const matches = await VaultCredentialKey.matchesMasterKey(session.values, derivedMasterKey);
+      const current = CredentialStore.sessionSync();
+      if (matches && session.owner === current.owner &&
+        current.values[USER_KEY] === session.values[USER_KEY] &&
+        current.values[MASTER_KEY] === session.values[MASTER_KEY] &&
+        current.values[DEVICE_LOGIN_USER_KEY] === session.values[DEVICE_LOGIN_USER_KEY]) {
         return true;
       } else {
         this.errorMessage = new AppText(AppTextKey.MASTER_PASSWORD_WRONG);
@@ -2163,7 +2276,7 @@ export class VaultViewModel {
       }
     } catch (error) {
       this.verificationError = error as Object;
-      Logger.error(`Master password verification failed: ${error}`);
+
       this.errorMessage = new AppText((error as Error).message === 'argon2_resources_unavailable' ?
         AppTextKey.KDF_RESOURCES_UNAVAILABLE : AppTextKey.VERIFICATION_FAILED);
       return false;

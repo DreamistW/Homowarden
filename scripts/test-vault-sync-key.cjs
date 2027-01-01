@@ -18,6 +18,9 @@ function loadGuard(decrypt = async (wrapped, master) => `${master}:${wrapped}`) 
   const module = { exports: {} };
   const requireFake = dependency => {
     if (dependency === './CryptoUtil') return { CryptoUtil: { decryptUserKey: decrypt } };
+    if (dependency === './Constants') return {
+      DEVICE_LOGIN_USER_KEY: 'device_login_user_key', MASTER_KEY: 'master_key', USER_KEY: 'user_key'
+    };
     assert.ok(dependency.startsWith('.'), `Unexpected dependency: ${dependency}`);
     return {};
   };
@@ -36,6 +39,15 @@ test('missing sync key material remains compatible with self-hosted servers', as
   const Guard = loadGuard();
   await Guard.verify({}, masterKey, currentKey);
   await Guard.verify({ userDecryption: {} }, masterKey, currentKey);
+});
+
+test('device-login sessions without a master key reject a changed server wrapped key', async () => {
+  const Guard = loadGuard();
+  const values = { device_login_user_key: 'raw-device-key', user_key: 'wrapped-current' };
+  await Guard.verify(unlock('wrapped-current'), '', 'raw-device-key', values);
+  await assert.rejects(Guard.verify(unlock('wrapped-rotated'), '', 'raw-device-key', values),
+    error => error.message === 'vault_user_key_changed');
+  await Guard.verify({}, '', 'raw-device-key', values);
 });
 
 test('wrapped user key is decrypted and compared with the active symmetric key', async () => {

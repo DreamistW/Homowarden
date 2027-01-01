@@ -37,6 +37,16 @@ export interface SendDetail extends SendSummary {
   hasPassword: boolean;
   /** 打开详情时读取的服务端版本，用于拒绝覆盖新版本。 */
   revisionDate: string | null;
+  /** 服务端内容快照指纹；用于允许访问计数单调变化时仍安全编辑。 */
+  editVersion: SendEditVersion | null;
+}
+
+/** 不含密文或密码验证值的编辑版本凭据。 */
+export interface SendEditVersion {
+  revision: string;
+  accessCount: number;
+  accessCountKnown: boolean;
+  fingerprint: string;
 }
 
 export interface SendDraft {

@@ -9,22 +9,26 @@ import { DataPreferences } from '@abner/datastore';
 import {
   BIOMETRIC_AUTH,
   BIOMETRIC_AUTO_UNLOCK,
+  DEVICE_LOGIN_USER_KEY,
   EMAIL_KEY,
   KDF_PARAM_KEY,
   MASTER_KEY,
   USER_KEY
 } from '../utils/Constants';
-import { Logger } from '@nzy/logger';
 import { CredentialStore } from '../utils/CredentialStore';
 import { CredentialSnapshot } from '../utils/CredentialDatabase';
 import { PreloginResponse } from '../model/Prelogin';
 import { KdfUtil } from '../utils/KdfUtil';
 import { CryptoUtil } from '../utils/CryptoUtil';
+import { VaultCredentialKey } from '../utils/VaultCredentialKey';
 import { ConfirmDialog } from '../component/ConfirmDialog';
 import { WindowPrivacyUtil } from '../utils/WindowPrivacyUtil';
 import { DatabaseUtil } from '../utils/DatabaseUtil';
 import { VaultViewModel } from '../viewmodel/VaultViewModel';
 import { QuickEntryManager } from '../utils/QuickEntryManager';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
+import { LoginErrorUtil } from '../utils/LoginErrorUtil';
 
 @Builder
 export function UnlockPageBuilder() {
@@ -138,6 +142,7 @@ export struct UnlockPage {
       this.pathInfos = ctx.pathStack;
     })
     .onShown(() => {
+      DfxManager.setCurrentPage('unlock');
       this.tryAutoUnlock();
     })
     .hideBackButton(true).onBackPressed(() => {
@@ -171,19 +176,19 @@ export struct UnlockPage {
       await VaultViewModel.prepareForLogout();
     } catch (error) {
       cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to prepare vault for logout: ${error}`);
+
     }
     // 锁定页的注销同样只清除账户密码库和登录凭据。
     try {
       await DatabaseUtil.getInstance().clearVaultData();
     } catch (error) {
       cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to clear vault database during logout: ${error}`);
+
     }
     try {
       await CredentialStore.clear();
     } catch (error) {
-      Logger.error(`Failed to clear credentials during logout: ${error}`);
+
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.error_storage'));
       return false;
     }
@@ -191,10 +196,10 @@ export struct UnlockPage {
       await WindowPrivacyUtil.applyForCurrentState();
     } catch (error) {
       cleanupErrors.push(`${error}`);
-      Logger.error(`Failed to update window privacy during logout: ${error}`);
+
     }
     if (cleanupErrors.length > 0) {
-      Logger.error(`Logout completed with cleanup errors: ${cleanupErrors.join('; ')}`);
+
       AppErrorDialog.show(this.getUIContext(), $r('app.string.error_storage'));
       return false;
     }
@@ -227,6 +232,7 @@ export struct UnlockPage {
 
   async startPasswordAuth() {
     if (!this.masterPassword || this.masterPassword.length === 0) {
+      this.reportUnlockResult('fail', 'password', DfxErrorCategory.VALIDATION_ERROR);
       AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_enter_master_password'));
       return;
     }
@@ -238,6 +244,7 @@ export struct UnlockPage {
       const kdfParamStr = session.values[KDF_PARAM_KEY];
 
       if (!kdfParamStr) {
+        this.reportUnlockResult('fail', 'password', DfxErrorCategory.OTHER);
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_parameters_failed'));
         return;
       }
@@ -245,7 +252,8 @@ export struct UnlockPage {
       const kdfParams: PreloginResponse = JSON.parse(kdfParamStr);
       const storedMasterKey = session.values[MASTER_KEY];
       const email = session.values[EMAIL_KEY];
-      if (!storedMasterKey) {
+      if (!storedMasterKey && !(session.values[DEVICE_LOGIN_USER_KEY] ?? '')) {
+        this.reportUnlockResult('fail', 'password', DfxErrorCategory.OTHER);
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_parameters_failed'));
         return;
       }
@@ -258,9 +266,10 @@ export struct UnlockPage {
       }
 
       // 验证派生的主密钥是否与存储的匹配
-      if (derivedMasterKey === storedMasterKey) {
-        await this.finishUnlock(session, attempt, revision);
+      if (await VaultCredentialKey.matchesMasterKey(session.values, derivedMasterKey)) {
+        await this.finishUnlock(session, attempt, revision, 'password');
       } else {
+        this.reportUnlockResult('fail', 'password', DfxErrorCategory.AUTH_FAILED);
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_wrong_password'));
         return;
       }
@@ -268,7 +277,7 @@ export struct UnlockPage {
       if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
         return;
       }
-      Logger.error(`Master password verification failed: ${error}`);
+      this.reportUnlockResult('fail', 'password', this.unlockErrorCategory(error as Object));
       AppErrorDialog.showError(this.getUIContext(), error as Object, (error as Error).message === 'argon2_resources_unavailable' ?
         $r('app.string.login_error_kdf_resources') : $r('app.string.unlock_verification_failed'));
       return;
@@ -276,14 +285,16 @@ export struct UnlockPage {
   }
 
   /** 系统认证或密码匹配后，还要确认当前账户的用户密钥能通过完整解包。 */
-  private async finishUnlock(session: CredentialSnapshot, attempt: number, revision: number): Promise<void> {
-    await CryptoUtil.decryptUserKey(session.values[USER_KEY] ?? '', session.values[MASTER_KEY] ?? '');
+  private async finishUnlock(session: CredentialSnapshot, attempt: number, revision: number,
+    method: string = 'password'): Promise<void> {
+    await VaultCredentialKey.resolve(session.values);
     if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
       return;
     }
     const current = CredentialStore.sessionSync();
     if (current.owner !== session.owner || current.values[MASTER_KEY] !== session.values[MASTER_KEY] ||
-      current.values[USER_KEY] !== session.values[USER_KEY]) {
+      current.values[USER_KEY] !== session.values[USER_KEY] ||
+      current.values[DEVICE_LOGIN_USER_KEY] !== session.values[DEVICE_LOGIN_USER_KEY]) {
       return;
     }
     const info = this.pathInfos.getPathStack();
@@ -297,6 +308,7 @@ export struct UnlockPage {
     } else {
       this.pathInfos.pop();
     }
+    this.reportUnlockResult('ok', method, DfxErrorCategory.NONE);
     // 从详情页解锁时也需要处理等待中的快捷入口。
     setTimeout(() => QuickEntryManager.dispatchPending(), 0);
   }
@@ -322,6 +334,7 @@ export struct UnlockPage {
         retryCount++;
       }
       if (!randData) {
+        this.reportUnlockResult('fail', 'biometric', DfxErrorCategory.OTHER);
         AppErrorDialog.show(this.getUIContext(), $r('app.string.unlock_biometric_start_failed'));
         return;
       }
@@ -342,12 +355,10 @@ export struct UnlockPage {
 
       // 获取认证对象
       const userAuthInstance = userAuth.getUserAuthInstance(authParam, widgetParam);
-      Logger.info('get userAuth instance success');
 
       // 订阅认证结果
       userAuthInstance.on('result', {
         onResult: (result) => {
-          Logger.info('Biometric authentication callback received');
           // 结果监听为一次性订阅，页面复用时不能残留旧回调
           userAuthInstance.off('result');
           if (attempt !== this.unlockAttempt || revision !== VaultViewModel.getSessionRevision()) {
@@ -356,8 +367,9 @@ export struct UnlockPage {
           }
 
           if (result.result === userAuth.UserAuthResultCode.SUCCESS) {
-            void this.finishUnlock(session, attempt, revision).catch((error: Error) => {
+            void this.finishUnlock(session, attempt, revision, 'biometric').catch((error: Error) => {
               if (attempt === this.unlockAttempt && revision === VaultViewModel.getSessionRevision()) {
+                this.reportUnlockResult('fail', 'biometric', this.unlockErrorCategory(error));
                 AppErrorDialog.showError(this.getUIContext(), error, $r('app.string.unlock_verification_failed'));
               }
             }).finally(() => {
@@ -365,6 +377,7 @@ export struct UnlockPage {
             });
           } else {
             this.isBiometricAuthenticating = false;
+            this.reportUnlockResult('fail', 'biometric', this.biometricErrorCategory(result.result));
             // 主动取消自动弹出的认证时，直接留在解锁页。
             if (!automatic || (result.result !== userAuth.UserAuthResultCode.CANCELED &&
               result.result !== userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET)) {
@@ -374,15 +387,60 @@ export struct UnlockPage {
           }
         }
       });
-      Logger.info('auth on success');
       this.isBiometricAuthenticating = true;
       userAuthInstance.start();
-      Logger.info('auth start success');
     } catch (error) {
       this.isBiometricAuthenticating = false;
+      this.reportUnlockResult('fail', 'biometric', this.unlockErrorCategory(error as Object));
       const err = error as BusinessError;
-      Logger.error(`Failed to start biometric auth. Error: ${JSON.stringify(err)}`);
+
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.unlock_biometric_start_failed'));
+    }
+  }
+
+  private reportUnlockResult(result: string, method: string, err: DfxErrorCategory): void {
+    try {
+      DfxManager.report('auth', 'unlock_result', {
+        result: result,
+        method: method,
+        err: String(err)
+      });
+    } catch (_) {
+      // DFX 上报失败不得影响解锁流程。
+    }
+  }
+
+  private biometricErrorCategory(code: number): DfxErrorCategory {
+    if (code === userAuth.UserAuthResultCode.CANCELED ||
+      code === userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET) {
+      return DfxErrorCategory.CANCELLED;
+    }
+    if (code === userAuth.UserAuthResultCode.TIMEOUT) {
+      return DfxErrorCategory.TIMEOUT;
+    }
+    if (code === userAuth.UserAuthResultCode.FAIL) {
+      return DfxErrorCategory.AUTH_FAILED;
+    }
+    return DfxErrorCategory.OTHER;
+  }
+
+  private unlockErrorCategory(error: Object): DfxErrorCategory {
+    try {
+      const message = error instanceof Error ? (error.message ?? '').toLowerCase() : '';
+      if (message.startsWith('credential storage failed')) {
+        return DfxErrorCategory.STORAGE_ERROR;
+      }
+      if (message === 'vault_decryption_failed' || message === 'user key mac verification failed' ||
+        message.startsWith('failed to decrypt') || message === 'mac verification failed') {
+        return DfxErrorCategory.DECRYPTION_FAILED;
+      }
+      return DfxErrorClassifier.fromVaultError(error);
+    } catch (_) {
+      try {
+        return DfxErrorClassifier.fromLoginCategory(LoginErrorUtil.classify(error as LoginRequestError));
+      } catch (_) {
+        return DfxErrorCategory.OTHER;
+      }
     }
   }
 }

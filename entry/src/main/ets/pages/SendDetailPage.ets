@@ -2,7 +2,6 @@ import { AppErrorDialog } from '../utils/AppErrorDialog';
 import { AppToast } from '../utils/AppToast';
 import { common, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { Logger } from '@nzy/logger';
 import { AdaptiveIconButton, AdaptiveTextButton } from '../component/AdaptiveButton';
 import { FormSwitchRow } from '../component/FormSwitchRow';
 import { CIPHER_CONTENT_WIDTH, CipherSection } from '../component/CipherForm';
@@ -327,7 +326,6 @@ export struct SendDetailPage {
       const loaded: SendDetail | null = this.viewModel.detail;
       if (!result || !loaded) {
         // 受保护、未知或已删除的 Send 以页面内的不可用状态呈现，不弹带原始异常的提示
-        Logger.info('Failed to load Send detail');
         this.isEditable = false;
         this.detail = null;
         return;
@@ -611,12 +609,12 @@ export struct SendDetailPage {
       return;
     }
     const id = this.detailParams?.id ?? '';
-    const expectedRevision = this.detail?.revisionDate ?? null;
+    const expectedVersion = this.detail?.editVersion ?? null;
     const generation = ++this.loadGeneration;
     const sessionRevision = this.vaultSessionRevision;
     this.isSaving = true;
     try {
-      const result = await this.viewModel.save(id, draft, expectedRevision);
+      const result = await this.viewModel.save(id, draft, expectedVersion);
       if (generation !== this.loadGeneration || !this.isMounted ||
         sessionRevision !== this.vaultSessionRevision || !VaultViewModel.isSessionActive()) {
         return;
@@ -825,7 +823,6 @@ export struct SendDetailPage {
       AppToast.show(this.getUIContext(), $r('app.string.send_link_copied'));
     } catch (_) {
       // 系统异常可能带回完整链接，日志只记录固定摘要。
-      Logger.info('Failed to copy or share Send link');
       if (current()) {
         AppErrorDialog.show(this.getUIContext(), action === SendLinkAction.COPY ?
           $r('app.string.share_copy_failed') : $r('app.string.share_failed'));

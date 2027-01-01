@@ -6,6 +6,7 @@ import cipherCrudTest from './CipherCrud.test';
 import qrScannerTest from './QrScanner.test';
 import vaultOrganizationTest from './VaultOrganization.test';
 import sendCodecTest from './SendCodec.test';
+import bitwardenV2CryptoTest from './BitwardenV2Crypto.test';
 
 export default function testsuite() {
   if (abilityDelegatorRegistry.getArguments().parameters['-s liveCrud'] === 'true') {
@@ -18,4 +19,5 @@ export default function testsuite() {
   credentialStorageTest();
   vaultOrganizationTest();
   sendCodecTest();
+  bitwardenV2CryptoTest();
 }

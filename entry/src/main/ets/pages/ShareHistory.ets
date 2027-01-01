@@ -11,6 +11,10 @@ import { ConfirmDialog } from '../component/ConfirmDialog';
 import { HistorySelectionBar, HistorySelectionIndicator } from '../component/HistorySelectionControls';
 import { HistoryTimeFormatter } from '../utils/HistoryTimeFormatter';
 import { ShareLinkText } from '../component/ShareLinkText';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+
+const DOMAIN = 0x0000;
+const TAG = 'ShareHistory';
 
 @Builder
 export function HistoryPageBuilder() {
@@ -128,7 +132,7 @@ struct History {
       return true;
     } catch (err) {
       if (generation !== this.historyLoadGeneration || appearance !== this.appearanceGeneration) { return true; }
-      console.error(`Failed to load history. Error: ${JSON.stringify(err)}`);
+      hilog.error(DOMAIN, TAG, 'Failed to load history: %{public}s', JSON.stringify(err));
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_load_failed'));
       return false;
     }
@@ -152,7 +156,8 @@ struct History {
       await systemPasteboard.setData(pasteData);
     } catch (error) {
       const err = error as BusinessError;
-      console.error(`Failed to set paste data. Code is ${err.code}, message is ${err.message}.`);
+      hilog.error(DOMAIN, TAG, 'Failed to set paste data: code=%{public}d, message=%{public}s',
+        err.code, err.message);
       AppErrorDialog.showError(this.getUIContext(), error as Object, $r('app.string.share_copy_failed'));
       return;
     }
@@ -180,7 +185,7 @@ struct History {
       });
       return true;
     } catch (err) {
-      console.error(`Failed to delete item. Error: ${JSON.stringify(err)}`);
+      hilog.error(DOMAIN, TAG, 'Failed to delete item: %{public}s', JSON.stringify(err));
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_delete_failed'));
       return false;
     }
@@ -279,7 +284,7 @@ struct History {
       });
       return true;
     } catch (err) {
-      console.error(`Failed to delete selected items. Error: ${JSON.stringify(err)}`);
+      hilog.error(DOMAIN, TAG, 'Failed to delete selected items: %{public}s', JSON.stringify(err));
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.error_delete_failed'));
       return false;
     }

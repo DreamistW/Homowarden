@@ -3,7 +3,8 @@ import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { relationalStore } from '@kit.ArkData';
 import { inputMethod } from '@kit.IMEKit';
 import { getFullLink, getShareLink, replaceOutputText } from '../utils/ParseLinkUtil';
-import { Logger } from '@nzy/logger';
+import { DfxManager } from '../dfx/DfxManager';
+import { DfxErrorCategory, DfxErrorClassifier } from '../dfx/DfxErrorCategory';
 import { AppToast } from '../utils/AppToast';
 import { ShareDatabaseUtil } from '../utils/ShareDatabaseUtil';
 import { AdaptiveMenuTextButton, AdaptivePasteButton, AdaptiveTextButton } from '../component/AdaptiveButton';
@@ -24,33 +25,52 @@ export struct Sure2SharePage {
   async convertLink() {
     const revision = ++this.conversionRevision;
     const inputText = this.inputText;
+    const startedAt = Date.now();
     // 新一轮转换失败时，不让上一条结果继续以本次结果供复制或分享。
     this.outputText = '';
-    let converted = false;
+    let stage = 'extract';
+    let outputText = '';
+    let conversionResult = '';
     try {
       const shareLink = await getShareLink(inputText);
       if (revision !== this.conversionRevision) {
         return;
       }
       if (!shareLink) {
+        conversionResult = 'no_link';
+        this.reportConversion(conversionResult, stage, DfxErrorCategory.NONE, startedAt);
         AppToast.show(this.getUIContext(), $r('app.string.share_no_link'));
         return;
       }
+      stage = 'resolve';
       const fullLink = await getFullLink(shareLink);
       if (revision !== this.conversionRevision) {
         return;
       }
       if (!fullLink) {
+        conversionResult = 'fail';
+        this.reportConversion(conversionResult, stage, DfxErrorCategory.OTHER, startedAt);
         AppToast.show(this.getUIContext(), $r('app.string.share_convert_failed'));
         return;
       }
-      const outputText = await replaceOutputText(inputText, fullLink);
+      stage = 'replace';
+      outputText = await replaceOutputText(inputText, fullLink);
       if (revision !== this.conversionRevision) {
         return;
       }
       this.outputText = outputText;
-      converted = true;
-      // 转换结果可能包含用户分享内容，仅写入应用本地历史库。
+      conversionResult = fullLink === shareLink ? 'unchanged' : 'changed';
+      this.reportConversion(conversionResult, 'complete', DfxErrorCategory.NONE, startedAt);
+    } catch (error) {
+      if (revision === this.conversionRevision && conversionResult.length === 0) {
+        this.reportConversion('fail', stage, DfxErrorClassifier.fromNetworkError(error as Object), startedAt);
+        AppToast.show(this.getUIContext(), $r('app.string.share_convert_failed'));
+      }
+      return;
+    }
+
+    // 转换结果可能包含用户分享内容，仅写入应用本地历史库。
+    try {
       const dbUtil = ShareDatabaseUtil.getInstance();
       const item: relationalStore.ValuesBucket = {
         id: dbUtil.generateId(),
@@ -58,18 +78,36 @@ export struct Sure2SharePage {
         timestamp: Date.now()
       };
       await dbUtil.insertData('history', item);
+      DfxManager.report('usage', 'share_history_save_result', {
+        result: 'ok', err: DfxErrorCategory.NONE
+      });
+    } catch (error) {
+      DfxManager.report('usage', 'share_history_save_result', {
+        result: 'fail', err: DfxErrorCategory.STORAGE_ERROR, sys_code: DfxManager.extractSysCode(error as Object)
+      });
+      if (revision === this.conversionRevision) {
+        AppToast.show(this.getUIContext(), $r('app.string.share_history_save_failed'));
+      }
+      return;
+    }
+
+    try {
       // 分栏的历史页不会因保存而重新打开；写入成功后通知已挂载的列表。
       AppStorage.setOrCreate<number>('shareHistoryRevision', (AppStorage.get<number>('shareHistoryRevision') ?? 0) + 1);
       if (revision === this.conversionRevision) {
-        AppToast.show(this.getUIContext(), fullLink === shareLink ?
+        AppToast.show(this.getUIContext(), conversionResult === 'unchanged' ?
           $r('app.string.share_link_unchanged') : $r('app.string.share_convert_success'));
       }
     } catch (_) {
       if (revision === this.conversionRevision) {
-        AppToast.show(this.getUIContext(),
-          converted ? $r('app.string.share_history_save_failed') : $r('app.string.share_convert_failed'));
+        AppToast.show(this.getUIContext(), $r('app.string.share_history_save_failed'));
       }
     }
+  }
+
+  private reportConversion(result: string, stage: string, err: DfxErrorCategory, startedAt: number): void {
+    DfxManager.report('usage', 'share_convert_result', { result: result, stage: stage, err: err,
+      ms: Math.max(0, Date.now() - startedAt) });
   }
 
   /**
@@ -86,7 +124,6 @@ export struct Sure2SharePage {
       await systemPasteboard.setData(pasteData);
       AppToast.show(this.getUIContext(), $r('app.string.share_copy_success'));
     } catch (err) {
-      Logger.error(`Failed to set paste data: ${err}`);
       AppErrorDialog.showError(this.getUIContext(), err as Object, $r('app.string.share_copy_failed'));
     }
   }
@@ -124,8 +161,7 @@ export struct Sure2SharePage {
                 this.inputText = text;
                 this.convertLink();
               },
-              onPasteError: (err: BusinessError) => {
-                Logger.error(`Failed to get paste data. Code is ${err.code}, message is ${err.message}.`);
+              onPasteError: (_err: BusinessError) => {
               }
             })
 
@@ -140,8 +176,7 @@ export struct Sure2SharePage {
               onButtonClick: () => {
                 try {
                   inputMethod.getController().stopInputSession();
-                } catch (err) {
-                  Logger.error(`Failed to stop input session. Code is ${err.code}, message is ${err.message}.`);
+                } catch (_) {
                   return;
                 }
                 this.convertLink();
