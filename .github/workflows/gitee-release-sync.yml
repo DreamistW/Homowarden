@@ -2,9 +2,6 @@ name: Sync release to Gitee
 
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["OpenHarmony unsigned release"]
-    types: [completed]
 
 permissions:
   contents: read
@@ -15,10 +12,6 @@ concurrency:
 
 jobs:
   sync:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
 
