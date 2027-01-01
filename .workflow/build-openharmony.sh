@@ -78,7 +78,8 @@ for architecture in arm64 x64; do
     excluded_abi='arm64-v8a'
   fi
   source_dir="$work_root/source-$architecture"
-  mkdir -p "$source_dir"
+  package_dir="$work_root/artifacts-$architecture"
+  mkdir -p "$source_dir" "$package_dir"
   git -C "$repo_root" archive HEAD | tar -x -C "$source_dir"
   cp -- "$source_dir/build-profile.example.json5" "$source_dir/build-profile.json5"
 
@@ -113,21 +114,21 @@ PY
     ohpm config set registry https://ohpm.openharmony.cn/ohpm/
     ohpm install --all
     hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=release --no-daemon
-    package_dir="$work_root/artifacts-$architecture"`n    GIT_DIR="$git_dir" python3 .github/scripts/package-release.py \
-      --architecture "$architecture" --output "$package_dir"`n    package_haps=("$package_dir"/*-release-unsigned.hap)`n    if (( ${#package_haps[@]} != 1 )); then`n      echo "Expected one packaged HAP for $architecture" >&2`n      exit 1`n    fi`n    test -f "${package_haps[0]}.sha256"`n    cp -- "${package_haps[0]}" "${package_haps[0]}.sha256" "$repo_root/release/"
+    GIT_DIR="$git_dir" python3 .github/scripts/package-release.py \
+      --architecture "$architecture" --output "$package_dir"
   )
+
+  package_haps=("$package_dir"/*-release-unsigned.hap)
+  if (( ${#package_haps[@]} != 1 )); then
+    echo "Expected one packaged HAP for $architecture" >&2
+    exit 1
+  fi
+  hap="${package_haps[0]}"
+  checksum="${hap}.sha256"
+  test -f "$checksum"
+  (cd "$package_dir" && sha256sum --check --strict "$(basename "$checksum")")
+  cp -- "$hap" "$checksum" "$repo_root/release/"
+  (cd "$repo_root/release" && sha256sum --check --strict "$(basename "$checksum")")
 done
 
-shopt -s nullglob
-arm64_haps=("$repo_root"/release/*-arm64-release-unsigned.hap)
-x64_haps=("$repo_root"/release/*-x64-release-unsigned.hap)
-if (( ${#arm64_haps[@]} != 1 || ${#x64_haps[@]} != 1 )); then
-  echo "Expected one arm64 and one x64 HAP in release assets" >&2
-  exit 1
-fi
-for hap in "${arm64_haps[0]}" "${x64_haps[0]}"; do
-  checksum="$hap.sha256"
-  test -f "$checksum"
-  (cd "$(dirname "$hap")" && sha256sum --check --strict "$(basename "$checksum")")
-done
 printf 'OpenHarmony %s build complete for %s (%s).\n' "$mode" "$branch" "$commit"
